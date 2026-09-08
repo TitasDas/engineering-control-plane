@@ -15,21 +15,39 @@ You need Python 3.10 or newer and [uv](https://docs.astral.sh/uv/).
 ```bash
 git clone <this repo> ~/work/engineering-control-plane
 cd ~/work/engineering-control-plane
-uv sync --extra dev
-uv run ecp init            # creates ~/.config/ecp/config.toml and the SQLite store
-uv run pytest              # everything green before you trust it
+./install.sh
 ```
 
-Copy `ecp.example.toml` if you want to change the store path or the policy. Secrets are read from the environment only. If one is missing, the error names the variable.
+That syncs dependencies, creates the config and store, puts `ecp` and `ecp-launch` on your
+path, and adds an application-menu entry with its icon so you can pin it to a panel or dock.
+Run it again after a pull; it is idempotent. `./install.sh --uninstall` removes the launcher,
+the entry and the icons and leaves your data alone.
+
+To skip the desktop side entirely: `uv sync --extra dev && uv run ecp init`.
+
+Copy `ecp.example.toml` if you want to change the store path or the policy. Secrets are read
+from the environment only. If one is missing, the error names the variable.
+
+### Open it
+
+| Where | How |
+|---|---|
+| Menu or panel | **Engineering Control Plane**. Right-click for Stop and Open launcher log |
+| Shell | `ecp-launch` starts it if needed and opens the browser |
+| Directly | `ecp ui`, or `ecp ui --port 9000 --no-open` |
+
+The launcher is safe to run twice: if the server is already up it just opens the tab.
+It listens on 127.0.0.1 only.
 
 ## First five minutes
 
 ```bash
-uv run ecp new "Review PR 289, Entra retry" --family review --goal "GitHub review with each finding proven"
-uv run ecp attach WORK-1 github pr Example-Client/client-portal#289 --url https://github.com/Example-Client/client-portal/pull/289
-uv run ecp add-question WORK-1 "Should the retry budget be configurable?" --for alex
-uv run ecp context WORK-1 --profile review          # what an agent would receive
-uv run ecp show WORK-1 --json
+ecp demo                   # three example tasks, so the app opens with something in it
+ecp new "Review PR 289, Entra retry" --family review --goal "GitHub review with each finding proven"
+ecp attach WORK-1 github pr Example-Client/client-portal#289 --url https://github.com/Example-Client/client-portal/pull/289
+ecp add-question WORK-1 "Should the retry budget be configurable?" --for alex
+ecp context WORK-1 --profile review          # what an agent would receive
+ecp show WORK-1 --json
 ```
 
 ## Give it to Claude Code or Codex
@@ -66,7 +84,11 @@ src/ecp/connectors  connector protocol and a fake for tests
 src/ecp/runners     runner protocol with a vendor per runner, and a fake
 src/ecp/policy      read / prepare / publish per connector and action
 src/ecp/cli.py      the ecp command
+src/ecp/api.py      local HTTP API, serves the web app on 127.0.0.1
+src/ecp/web         the app: Today, Inbox, Work, Board
 src/ecp/mcp_server.py
+bin/ ecp-launch     start-if-needed launcher used by the menu entry
+desktop/            .desktop entry, icon source and rendered PNG sizes
 docs/adr            decisions that took a conversation
 ```
 

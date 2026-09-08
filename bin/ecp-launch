@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Start the Engineering Control Plane if it is not already up, then open it.
+#   ecp-launch          start (if needed) and open http://127.0.0.1:8765
+#   ecp-launch stop     stop the server
+#   ecp-launch logs     open the launcher log
+set -u
+
+REPO="${ECP_REPO:-$HOME/work/engineering-control-plane}"
+PORT="${ECP_PORT:-8765}"
+URL="http://127.0.0.1:$PORT"
+HEALTH="$URL/api/today"
+LOG_DIR="$HOME/.local/state/ecp"
+LOG="$LOG_DIR/launcher.log"
+WAIT_SECS=40
+
+mkdir -p "$LOG_DIR"
+
+notify() {
+  command -v notify-send >/dev/null 2>&1 && notify-send -i ecp "Engineering Control Plane" "$1" || true
+  echo "$(date -Is) $1" >>"$LOG"
+}
+
+healthy() { curl -sf --max-time 2 "$HEALTH" >/dev/null 2>&1; }
+
+case "${1:-start}" in
+  stop)
+    if ! healthy; then notify "Not running."; exit 0; fi
+    pid="$(ss -ltnpH "sport = :$PORT" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)"
+    [ -n "${pid:-}" ] && kill -TERM "$pid" 2>/dev/null
+    for _ in $(seq 1 15); do healthy || break; sleep 1; done
+    if healthy; then notify "Did not stop. See $LOG"; exit 1; fi
+    notify "Stopped."
+    exit 0
+    ;;
+  logs)
+    xdg-open "$LOG" >/dev/null 2>&1 &
+    exit 0
+    ;;
+esac
+
+if healthy; then
+  xdg-open "$URL" >/dev/null 2>&1 &
+  exit 0
+fi
+
+if [ ! -d "$REPO" ]; then
+  notify "Repository not found at $REPO. Set ECP_REPO if it lives elsewhere."
+  exit 1
+fi
+if ! command -v uv >/dev/null 2>&1; then
+  notify "uv is not installed. See the README."
+  exit 1
+fi
+
+cd "$REPO" || exit 1
+echo "$(date -Is) starting on $URL" >>"$LOG"
+setsid nohup uv run ecp ui --no-open --port "$PORT" >>"$LOG" 2>&1 < /dev/null &
+
+for _ in $(seq 1 "$WAIT_SECS"); do
+  healthy && break
+  sleep 1
+done
+
+if healthy; then
+  xdg-open "$URL" >/dev/null 2>&1 &
+else
+  notify "Did not start within ${WAIT_SECS}s. See $LOG"
+  exit 1
+fi

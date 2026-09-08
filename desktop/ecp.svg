@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Engineering Control Plane">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#12495C"/>
+      <stop offset="1" stop-color="#0C2E3A"/>
+    </linearGradient>
+  </defs>
+  <!-- badge -->
+  <rect x="6" y="6" width="116" height="116" rx="26" fill="url(#g)"/>
+  <rect x="6.5" y="6.5" width="115" height="115" rx="25.5" fill="none" stroke="#2FA3C4" stroke-width="3"/>
+  <!-- three lanes running in parallel, the shape of a dispatch -->
+  <rect x="26" y="34" width="56" height="9" rx="4.5" fill="#7FD3E8"/>
+  <rect x="26" y="53" width="44" height="9" rx="4.5" fill="#4FB3CF"/>
+  <rect x="26" y="72" width="50" height="9" rx="4.5" fill="#7FD3E8"/>
+  <!-- the human step: one approval, in the accent that means "a person" everywhere else in this product -->
+  <rect x="26" y="91" width="30" height="9" rx="4.5" fill="#E08A52"/>
+  <!-- the lanes converge on one check -->
+  <path d="M88 52 L98 62 L118 40" fill="none" stroke="#7FD3E8" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" transform="translate(-8,10)"/>
+</svg>

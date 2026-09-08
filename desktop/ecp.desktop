@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=Engineering Control Plane
+Comment=Start the local control plane and open the inbox at 127.0.0.1:8765
+Exec=ecp-launch
+Icon=ecp
+Terminal=false
+Categories=Development;
+Keywords=agents;work;inbox;reports;approvals;control plane;
+StartupNotify=false
+Actions=stop;logs;
+
+[Desktop Action stop]
+Name=Stop the control plane
+Exec=ecp-launch stop
+
+[Desktop Action logs]
+Name=Open launcher log
+Exec=ecp-launch logs
