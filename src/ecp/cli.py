@@ -200,7 +200,8 @@ def profiles(as_json: bool = typer.Option(False, "--json")):
 
 @app.command()
 def ui(host: str = typer.Option("127.0.0.1", "--host"), port: int = typer.Option(8765, "--port"),
-       open_browser: bool = typer.Option(True, "--open/--no-open")):
+       open_browser: bool = typer.Option(True, "--open/--no-open"),
+       sync_seconds: int = typer.Option(180, "--sync-seconds", help="0 to never pull on its own")):
     """Start the local web app: Today, Inbox, Work, Board. Binds to localhost only."""
     import threading
     import webbrowser
@@ -210,18 +211,50 @@ def ui(host: str = typer.Option("127.0.0.1", "--host"), port: int = typer.Option
     from ecp.api import create_app
 
     url = f"http://{host}:{port}/"
-    typer.echo(f"Engineering Control Plane on {url}\nStore: {svc().repo.path}\nCtrl-C to stop.")
+    every = f"every {sync_seconds}s" if sync_seconds else "off"
+    typer.echo(f"Engineering Control Plane on {url}\nStore: {svc().repo.path}\nSource sync: {every}\nCtrl-C to stop.")
     if open_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
-    uvicorn.run(create_app(svc()), host=host, port=port, log_level="warning")
+    uvicorn.run(create_app(svc(), sync_seconds=sync_seconds), host=host, port=port, log_level="warning")
 
 
 @app.command()
-def demo():
-    """Load example work so the app opens with something in it. Marked as examples, safe to delete."""
-    from ecp.seed import seed
-    ids = seed(svc())
-    typer.echo("seeded " + ", ".join(ids) + "\nRun: ecp ui")
+def sync(as_json: bool = typer.Option(False, "--json")):
+    """Pull every enabled source and reconcile what I owe. Read-only. Never decides something is done."""
+    r = svc().sync()
+    if as_json:
+        typer.echo(json.dumps(r, indent=2)); return
+    for st in r["sources"]:
+        mark = "ok  " if st["available"] else "off "
+        typer.echo(f"{mark}{st['name']:8} {st.get('fetched', 0):>4} fetched  {st['detail']}")
+    for p in r["problems"]:
+        typer.echo(f"note: {p}")
+    s = r["summary"]
+    typer.echo(f"{s['new']} new, {s['seen']} still open, {s['quiet']} gone quiet, {s['closed']} closed by their source")
+
+
+@app.command()
+def sources(as_json: bool = typer.Option(False, "--json")):
+    """Which sources are configured, and whether this machine can reach them."""
+    sts = svc().source_status()
+    out(sts, as_json, "\n".join(f"{'ok ' if s.available else 'off'} {s.name:8} {s.detail}" for s in sts))
+
+
+@app.command()
+def tasks(state: str = typer.Option("open", "--state", help="open | quiet | done | dropped | all"),
+          as_json: bool = typer.Option(False, "--json")):
+    """What I still owe, oldest first, with an age."""
+    items = svc().tasks(None if state == "all" else state)
+    lines = [f"{t.age_days:>4}d  {t.source:7} {t.kind.value:12} {(t.work_id or '-'):8} {t.text[:72]}" for t in items]
+    out([dict(t.model_dump(mode="json"), age_days=t.age_days) for t in items], as_json,
+        "\n".join(lines) + (f"\n{len(items)} open" if lines else "nothing open"))
+
+
+@app.command("close-task")
+def close_task(task_id: str, note: str = typer.Option("", "--note"),
+               drop: bool = typer.Option(False, "--drop", help="not an action after all")):
+    """Close a task, or drop it. Only I close a task; nothing here guesses."""
+    t = svc().close_task(task_id, note, drop); typer.echo(f"{t.state.value}: {t.text[:70]}")
 
 
 @app.command()

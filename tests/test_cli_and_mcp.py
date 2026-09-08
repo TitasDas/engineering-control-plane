@@ -55,4 +55,15 @@ def test_mcp_tools_share_the_store(tmp_path, monkeypatch):
     import asyncio
     names = [t.name for t in asyncio.run(mcp_server.mcp.list_tools())]
     assert {"work_search", "work_get", "work_get_context", "work_add_source", "work_add_requirement",
-            "work_add_decision", "work_add_question", "work_report", "work_create"} <= set(names)
+            "work_add_decision", "work_add_question", "work_report", "work_create",
+            "task_push", "tasks_list"} <= set(names)
+
+
+def test_task_push_is_idempotent_and_validates_kind(tmp_path, monkeypatch):
+    monkeypatch.setenv("ECP_DB", str(tmp_path / "push.sqlite"))
+    monkeypatch.setattr(mcp_server, "_service", None)
+    first = json.loads(mcp_server.task_push("slack", "C1/1.0", "Alex asked for the split", kind="next_action"))
+    again = json.loads(mcp_server.task_push("slack", "C1/1.0", "Alex asked for the split"))
+    assert first["id"] == again["id"]
+    assert mcp_server.task_push("slack", "C1/2.0", "x", kind="nonsense").startswith("error")
+    assert len(json.loads(mcp_server.tasks_list())) == 1

@@ -8,6 +8,19 @@ user = "me"
 kind = "sqlite"
 path = "~/.local/share/ecp/ecp.sqlite"
 
+# Where the task list comes from. Enabled sources are pulled by `ecp sync` and by the app on a timer.
+[sources.notes]
+enabled = true          # what `loops` derives from the journals and the to-do list
+[sources.github]
+enabled = true          # reviews owed and my own open PRs, through the gh CLI
+include_own_prs = true
+[sources.jira]
+enabled = false         # needs ATLASSIAN_SITE, ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN in the environment
+# jql = "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC"
+
+# Slack has no headless source: this process cannot borrow a chat client's session. An agent that does
+# have Slack tools pushes what it finds through the task_push MCP tool instead.
+
 [verification]
 # off | cross-vendor | always
 default = "off"

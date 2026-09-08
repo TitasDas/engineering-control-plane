@@ -3,7 +3,7 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "
 const api = (u, o) => fetch(u, o).then(r => r.ok ? r.json() : r.json().then(e => Promise.reject(e)));
 const post = (u, b) => api(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
 
-const TABS = [["today", "Today"], ["inbox", "Inbox"], ["work", "Work"], ["board", "Board"]];
+const TABS = [["today", "Today"], ["tasks", "Tasks"], ["inbox", "Inbox"], ["work", "Work"], ["board", "Board"]];
 let tab = location.hash.slice(1) || "today";
 let picked = null, state = {};
 
@@ -27,48 +27,92 @@ async function copy(text, what) {
 
 function nav() {
   $("#nav").innerHTML = TABS.map(([k, label]) => {
-    const n = k === "inbox" ? (state.inbox || []).length : k === "today" ? (state.today?.approvals_waiting || []).length : 0;
+    const n = k === "inbox" ? (state.inbox || []).length
+      : k === "tasks" ? (state.tasks || []).length
+        : k === "today" ? (state.today?.reports_waiting || []).length + (state.today?.approvals_waiting || []).length : 0;
     return `<button data-tab="${k}" class="${k === tab ? "on" : ""}">${label}${n ? `<span class="n">${n}</span>` : ""}</button>`;
   }).join("");
   $("#nav").querySelectorAll("button").forEach(b => b.onclick = () => { tab = b.dataset.tab; picked = null; location.hash = tab; render(); });
 }
 
 async function load() {
-  const [today, inbox, work] = await Promise.all([api("/api/today"), api("/api/inbox"), api("/api/work")]);
-  state = { today, inbox, work };
+  const [today, inbox, work, tasks, sources] = await Promise.all([
+    api("/api/today"), api("/api/inbox"), api("/api/work"), api("/api/tasks?state=open"), api("/api/sources")]);
+  state = { today, inbox, work, tasks, sources };
+}
+
+const KIND_LABEL = {
+  review: "Someone is waiting on my review", ticket: "Assigned to me in the tracker",
+  next_action: "Next action I said I would take", waiting_for: "Waiting on something",
+  todo: "On my list", question: "A question to answer",
+};
+const SOURCE_LABEL = { notes: "notes", github: "github", jira: "jira", slack: "slack", ecp: "ecp" };
+
+function ageClass(d) { return d >= 21 ? "dec" : d >= 7 ? "" : "done"; }
+
+function taskRow(t, showProject = true) {
+  return `<div class="row task" data-task="${t.id}">
+    <span class="age ${ageClass(t.age_days)}">${t.age_days}d</span>
+    <span>${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.text)}</a>` : esc(t.text)}
+      <span class="sub2">${esc(SOURCE_LABEL[t.source] || t.source)}${showProject && t.project ? ` · ${esc(t.project)}` : ""}${t.work_id ? ` · <span class="pill done">${esc(t.work_id)}</span>` : ""}</span></span>
+    <span class="rowacts"><button class="btn small" data-done="${t.id}" title="Close it">Done</button><button class="btn small" data-drop="${t.id}" title="Not an action after all">Drop</button></span>
+  </div>`;
+}
+
+function sourceStrip() {
+  const ss = state.sources || [];
+  const at = state.lastSync || state.today?.last_sync;
+  const last = at ? `synced ${ago(at.endsWith("Z") || at.includes("+") ? at : at + "Z")} ago` : "never synced";
+  return `<div class="strip">
+    ${ss.map(s => `<span class="src-chip ${s.available ? "ok" : "off"}" title="${esc(s.detail)}">${esc(s.name)}${s.available ? "" : " off"}</span>`).join("")}
+    <span class="note" style="margin-left:auto">${last}</span>
+    <button class="btn small" id="sync">Sync now</button></div>`;
 }
 
 // ---------- Today ----------
 function viewToday() {
   const t = state.today, reps = t.reports_waiting || [], apps = t.approvals_waiting || [];
-  const q = t.open_questions || [], flight = t.in_flight || [];
+  const tasks = state.tasks || [], counts = t.task_counts || { open: 0, quiet: 0 };
+  const group = k => tasks.filter(x => x.kind === k);
+  const order = ["review", "ticket", "next_action", "waiting_for", "todo", "question"];
+  const stale = counts.stale || 0;
   return `
-  <div class="hdr"><h2>Today</h2><span class="sub">${reps.length} report${reps.length === 1 ? "" : "s"} to check${t.disputed ? `, ${t.disputed} disputed` : ""} · ${apps.length} message${apps.length === 1 ? "" : "s"} waiting on you · ${flight.length} in flight</span></div>
+  <div class="hdr"><h2>Today</h2><span class="sub">${counts.open} open, oldest ${tasks.length ? tasks[0].age_days : 0} days${stale ? ` · ${stale} open three weeks or more` : ""}${counts.quiet ? ` · ${counts.quiet} gone quiet` : ""}${reps.length ? ` · ${reps.length} report${reps.length === 1 ? "" : "s"} to check` : ""}${apps.length ? ` · ${apps.length} message${apps.length === 1 ? "" : "s"} waiting on you` : ""}</span></div>
+  ${sourceStrip()}
+  ${reps.length || apps.length ? `<div class="cards" style="margin-bottom:18px">
+    ${reps.length ? `<div class="pane"><h3>Reports to check${t.disputed ? ` · <span class="pill disputed">${t.disputed} disputed</span>` : ""}</h3>
+      ${reps.map(r => `<div class="row" data-goto="inbox" data-id="${r.id}"><span class="id">${esc(r.work_id)}</span>
+        <span>${esc(r.understood.slice(0, 70))} <span class="pill ${vclass(r.verdict)}">${VERDICT[r.verdict]}</span></span>
+        <span class="age">${ago(r.created_at)}</span></div>`).join("")}</div>` : ""}
+    ${apps.length ? `<div class="pane"><h3>Messages waiting on your yes</h3>
+      ${apps.map(a => `<div class="row" data-goto="inbox"><span class="id">${esc(a.mode)}</span>
+        <span>${esc(a.target)} · ${esc(a.summary)}</span><span class="age">${ago(a.created_at)}</span></div>`).join("")}</div>` : ""}
+  </div>` : ""}
   <div class="cards">
-    <div class="pane"><h3>Reports waiting${t.disputed ? ` · <span class="pill disputed">${t.disputed} disputed</span>` : ""}</h3>
-      ${reps.length ? reps.map(r => `<div class="row" data-goto="inbox" data-id="${r.id}">
-        <span class="id">${esc(r.work_id)}</span>
-        <span>${esc(r.understood.slice(0, 74))}${r.understood.length > 74 ? "…" : ""}
-          <span class="pill ${vclass(r.verdict)}">${VERDICT[r.verdict]}</span>
-          ${r.independent_check ? `<span class="pill ${r.independent_check.stance === "disputes" ? "disputed" : "done"}">${r.independent_check.stance === "disputes" ? "disputed" : "checked"}</span>` : ""}</span>
-        <span class="age">${ago(r.created_at)}</span></div>`).join("") : `<div class="empty">Nothing to check. Dispatch something.</div>`}
-    </div>
-    <div class="pane"><h3>Messages waiting on your yes</h3>
-      ${apps.length ? apps.map(a => `<div class="row" data-goto="inbox"><span class="id">${esc(a.mode)}</span>
-        <span>${esc(a.target)} · ${esc(a.summary)}</span><span class="age">${ago(a.created_at)}</span></div>`).join("")
-      : `<div class="empty">Nothing pending. Nothing has been sent.</div>`}
-    </div>
-    <div class="pane"><h3>Questions owed to someone</h3>
-      ${q.length ? q.map(x => `<div class="row" data-goto="work" data-id="${x.work_id}"><span class="id">${esc(x.work_id)}</span>
-        <span>${esc(x.question)}${x.target_person ? ` <span class="pill">for ${esc(x.target_person)}</span>` : ""}</span><span class="age"></span></div>`).join("")
-      : `<div class="empty">No open questions.</div>`}
-    </div>
-    <div class="pane"><h3>In flight</h3>
-      ${flight.length ? flight.map(w => `<div class="row" data-goto="work" data-id="${w.id}"><span class="id">${esc(w.id)}</span>
-        <span>${esc(w.title)} <span class="pill">${esc(w.family)}</span></span><span class="age">${esc(w.status)}</span></div>`).join("")
-      : `<div class="empty">Nothing in flight.</div>`}
-    </div>
-  </div>`;
+    ${order.map(k => {
+      const g = group(k);
+      if (!g.length) return "";
+      return `<div class="pane"><h3>${esc(KIND_LABEL[k] || k)} · ${g.length}</h3>${g.map(x => taskRow(x)).join("")}</div>`;
+    }).join("")}
+  </div>
+  ${tasks.length ? "" : `<div class="pane"><div class="empty">Nothing open. Either the sources are quiet, or they could not be reached, see the chips above.</div></div>`}`;
+}
+
+// ---------- Tasks ----------
+let taskFilter = { state: "open", source: "" };
+function viewTasks() {
+  const all = state.tasks || [];
+  const items = taskFilter.source ? all.filter(t => t.source === taskFilter.source) : all;
+  const bySource = {};
+  all.forEach(t => bySource[t.source] = (bySource[t.source] || 0) + 1);
+  return `<div class="hdr"><h2>Tasks</h2><span class="sub">Everything I owe, oldest first. Derived from the sources; nothing here is closed by guesswork.</span></div>
+  ${sourceStrip()}
+  <div class="filters">
+    <button class="btn small ${taskFilter.source ? "" : "on"}" data-src="">All ${all.length}</button>
+    ${Object.entries(bySource).map(([k, n]) => `<button class="btn small ${taskFilter.source === k ? "on" : ""}" data-src="${k}">${esc(k)} ${n}</button>`).join("")}
+    <span class="note" style="margin-left:auto">A task goes quiet when its source stops mentioning it. It is never marked done for you.</span>
+  </div>
+  <div class="pane">${items.length ? items.map(x => taskRow(x)).join("") : `<div class="empty">Nothing here.</div>`}</div>`;
 }
 
 // ---------- Inbox ----------
@@ -201,6 +245,7 @@ async function render() {
   $("#verifymode").textContent = `verify: ${vm.default}` + (byFam.length ? ` · ${byFam.join(", ")} cross-vendor` : "");
   $("#verifymode").title = "Cross-vendor verification: a model from the other vendor checks each report before you see it. Set in config.toml.";
   if (tab === "today") v.innerHTML = viewToday();
+  else if (tab === "tasks") v.innerHTML = viewTasks();
   else if (tab === "inbox") v.innerHTML = viewInbox();
   else if (tab === "work") { v.innerHTML = viewWork(); if (picked && picked.startsWith("WORK-")) await renderWorkDetail(picked); }
   else v.innerHTML = viewBoard();
@@ -229,7 +274,29 @@ function wire() {
     await post(`/api/approvals/${el.dataset.reject}`, { approve: false }); toast("Rejected."); render();
   });
   document.querySelectorAll("[data-copy]").forEach(el => el.onclick = () => copy($(`#pay-${el.dataset.copy}`).value, "Message"));
+  document.querySelectorAll("[data-src]").forEach(el => el.onclick = () => { taskFilter.source = el.dataset.src; render(); });
+  document.querySelectorAll("[data-done]").forEach(el => el.onclick = async () => {
+    await post(`/api/tasks/${el.dataset.done}/close`, { drop: false }); toast("Closed."); render();
+  });
+  document.querySelectorAll("[data-drop]").forEach(el => el.onclick = async () => {
+    await post(`/api/tasks/${el.dataset.drop}/close`, { drop: true }); toast("Dropped, not tracked any more."); render();
+  });
+  const sync = $("#sync");
+  if (sync) sync.onclick = async () => {
+    sync.disabled = true; sync.textContent = "Syncing…";
+    try {
+      const r = await post("/api/sync", {});
+      state.lastSync = r.at;
+      const s = r.summary;
+      toast(`${s.new} new, ${s.seen} still open, ${s.quiet} gone quiet, ${s.closed} closed by their source`);
+    } catch (e) { toast("Sync failed. See the launcher log."); }
+    render();
+  };
 }
+
+// Keep it live: refresh from the store on a timer, and let the server's own poll pull the sources.
+let timer = setInterval(() => { if (!document.hidden) render(); }, 30000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) render(); });
 $("#theme").onclick = () => {
   const cur = document.documentElement.getAttribute("data-theme");
   const next = cur === "dark" ? "light" : cur === "light" ? "" : "dark";

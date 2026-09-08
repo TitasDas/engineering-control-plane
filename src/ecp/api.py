@@ -2,6 +2,7 @@
 not a service on a network."""
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -10,6 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from ecp.domain import PROFILES
+from ecp.logging import log
 from ecp.service import Service
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -25,9 +27,33 @@ class ApprovalBody(BaseModel):
     payload: Optional[str] = None
 
 
-def create_app(service: Optional[Service] = None) -> FastAPI:
+class TaskCloseBody(BaseModel):
+    note: str = ""
+    drop: bool = False
+
+
+def create_app(service: Optional[Service] = None, sync_seconds: int = 0) -> FastAPI:
     app = FastAPI(title="Engineering Control Plane", docs_url="/api/docs")
     svc = service or Service.open()
+    stop = threading.Event()
+
+    def poll() -> None:
+        """Keep the task list current without me pressing anything. Read-only, and a failing source
+        is reported in the UI rather than retried into the ground."""
+        while not stop.wait(sync_seconds):
+            try:
+                svc.sync()
+            except Exception as e:                       # never let the loop die on one bad pull
+                log("sync.loop_error", error=str(e))
+
+    if sync_seconds > 0:
+        @app.on_event("startup")
+        def _start_poll() -> None:
+            threading.Thread(target=poll, name="ecp-sync", daemon=True).start()
+
+        @app.on_event("shutdown")
+        def _stop_poll() -> None:
+            stop.set()
 
     @app.get("/")
     def index():
@@ -107,6 +133,27 @@ def create_app(service: Optional[Service] = None) -> FastAPI:
         except KeyError as e:
             raise HTTPException(404, str(e))
         return a.model_dump(mode="json")
+
+    @app.get("/api/tasks")
+    def tasks(state: Optional[str] = "open"):
+        return [dict(t.model_dump(mode="json"), age_days=t.age_days, quiet_days=t.quiet_days)
+                for t in svc.tasks(None if state == "all" else state)]
+
+    @app.get("/api/sources")
+    def sources():
+        return [s.model_dump() for s in svc.source_status()]
+
+    @app.post("/api/sync")
+    def sync():
+        return svc.sync()
+
+    @app.post("/api/tasks/{task_id}/close")
+    def close_task(task_id: str, body: TaskCloseBody):
+        try:
+            t = svc.close_task(task_id, body.note, body.drop)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        return t.model_dump(mode="json")
 
     @app.get("/api/profiles")
     def profiles():

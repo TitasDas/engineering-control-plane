@@ -75,7 +75,7 @@ button.btn.primary{background:var(--accent);border-color:var(--accent);color:#ff
 button.btn.small{font-size:12.5px;padding:5px 11px}
 button.btn:disabled{opacity:.5;cursor:default}
 .note{color:var(--ink2);font-size:13px}
-.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;align-items:start}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:14px;align-items:start}
 .card{background:var(--bg2);border:1px solid var(--rule);border-radius:7px;padding:14px;box-shadow:var(--shadow)}
 .card h4{margin:0 0 5px;font-size:15px;font-family:"IBM Plex Sans",sans-serif}
 .card .meta{font-family:"IBM Plex Mono",monospace;font-size:11px;color:var(--ink2);display:flex;gap:8px;flex-wrap:wrap;margin-top:9px}
@@ -87,6 +87,19 @@ button.btn:disabled{opacity:.5;cursor:default}
 .tick .t{font-size:14px;margin-bottom:7px}
 .tick .meta{font-family:"IBM Plex Mono",monospace;font-size:10.5px;color:var(--ink2);display:flex;gap:7px;flex-wrap:wrap}
 .empty{padding:34px 16px;text-align:center;color:var(--muted);font-size:14px}
+.strip{display:flex;gap:8px;align-items:center;margin-bottom:14px;flex-wrap:wrap}
+.src-chip{font-family:"IBM Plex Mono",monospace;font-size:11px;padding:3px 9px;border-radius:4px;border:1px solid var(--rule);color:var(--ink2)}
+.src-chip.ok{border-color:var(--accent);color:var(--accent-ink)}
+.src-chip.off{border-color:var(--human);color:var(--human)}
+.filters{display:flex;gap:7px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+.btn.on{background:var(--ink);border-color:var(--ink);color:var(--bg2)}
+.row.task{grid-template-columns:44px 1fr auto;align-items:start;cursor:default}
+.row.task .age{font-weight:600}
+.row.task .age.dec{color:var(--human)}
+.row.task .age.done{color:var(--muted)}
+.sub2{display:block;font-family:"IBM Plex Mono",monospace;font-size:10.5px;color:var(--ink2);margin-top:2px}
+.rowacts{display:flex;gap:6px;opacity:0;transition:opacity .12s}
+.row.task:hover .rowacts,.row.task:focus-within .rowacts{opacity:1}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:5px 14px;font-size:14px}
 .kv .k{font-family:"IBM Plex Mono",monospace;font-size:11.5px;color:var(--ink2);white-space:nowrap;padding-top:2px}
 a{color:var(--accent-ink)}

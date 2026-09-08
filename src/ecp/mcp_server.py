@@ -8,7 +8,7 @@ from typing import Optional
 
 from mcp.server.mcpserver import MCPServer
 
-from ecp.domain import PROFILES, Report
+from ecp.domain import PROFILES, Report, TaskCandidate, TaskKind
 from ecp.service import Service
 
 mcp = MCPServer("engineering-control-plane")
@@ -91,6 +91,28 @@ def work_add_question(work_id: str, question: str, why_it_matters: str = "", tar
                       draft_answer: str = "") -> str:
     """Record an open question for a person. Do not answer it yourself; propose a draft answer if you have one."""
     return _j(service().add_question(work_id, question, why_it_matters, target_person, draft_answer))
+
+
+@mcp.tool()
+def task_push(source: str, ref: str, text: str, kind: str = "next_action", project: str = "",
+              url: str = "", correlate_provider: str = "", correlate_ref: str = "") -> str:
+    """Record something I owe, from a system this machine cannot reach on its own, chiefly Slack and
+    Jira. source is slack|jira|ecp, ref is that system's stable id (a thread ts, an issue key), kind is
+    review|ticket|next_action|waiting_for|todo|question. Pushing the same (source, ref) twice updates the
+    task rather than duplicating it, and never resets its age. Do not push things that are already done."""
+    if kind not in {k.value for k in TaskKind}:
+        return f"error: kind must be one of {', '.join(k.value for k in TaskKind)}"
+    correlate = [(correlate_provider, correlate_ref)] if correlate_provider and correlate_ref else []
+    t = service().push_task(TaskCandidate(source=source, ref=ref, text=text, kind=TaskKind(kind),
+                                          project=project, url=url, correlate=correlate))
+    return _j(t)
+
+
+@mcp.tool()
+def tasks_list(state: str = "open") -> str:
+    """What I still owe, as JSON, oldest first. state is open|quiet|done|dropped|all."""
+    return json.dumps([dict(t.model_dump(mode="json"), age_days=t.age_days)
+                       for t in service().tasks(None if state == "all" else state)], default=str)
 
 
 @mcp.tool()

@@ -39,10 +39,31 @@ from the environment only. If one is missing, the error names the variable.
 The launcher is safe to run twice: if the server is already up it just opens the tab.
 It listens on 127.0.0.1 only.
 
+## Where the task list comes from
+
+`ecp sync` pulls every enabled source and reconciles what you owe. The app does the same on a timer,
+and there is a Sync now button. It ships with no sample data: the first list you see is your own.
+
+| Source | Reaches it how | Gives you |
+|---|---|---|
+| `notes` | the `loops` command, if you have it | commitments derived from your own journals and to-do list, already aged |
+| `github` | the `gh` CLI, using the login on the machine | reviews other people are waiting for, and your own open pull requests |
+| `jira` | REST, with `ATLASSIAN_SITE`, `ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN` in the environment | issues assigned to you and not done |
+| Slack | no headless source | an agent session that has Slack tools pushes what it finds through the `task_push` tool |
+
+`ecp sources` says which of them this machine can actually reach, and why not when it cannot.
+A source that is unreachable never causes tasks to disappear.
+
+**The one rule worth knowing.** A task that stops appearing in its source is marked *gone quiet*,
+never *done*. Only three things close a task: you close it, the source closes it (a merged PR, a
+resolved ticket), or the report it belongs to is verified. Nothing here concludes that a commitment
+was met.
+
 ## First five minutes
 
 ```bash
-ecp demo                   # three example tasks, so the app opens with something in it
+ecp sync                   # pull your real tasks
+ecp tasks                  # what you owe, oldest first
 ecp new "Review PR 289, Entra retry" --family review --goal "GitHub review with each finding proven"
 ecp attach WORK-1 github pr Example-Client/client-portal#289 --url https://github.com/Example-Client/client-portal/pull/289
 ecp add-question WORK-1 "Should the retry budget be configurable?" --for alex
@@ -80,6 +101,7 @@ Then the messages it proposes to send, each marked post or paste, and any questi
 src/ecp/domain      WORK, sources, requirements, decisions, questions, runs, reports, approvals, profiles
 src/ecp/store       repository protocol and the SQLite implementation
 src/ecp/context     builds the context package for a profile
+src/ecp/sources     task sources: notes, github, jira, and the registry that enables them
 src/ecp/connectors  connector protocol and a fake for tests
 src/ecp/runners     runner protocol with a vendor per runner, and a fake
 src/ecp/policy      read / prepare / publish per connector and action

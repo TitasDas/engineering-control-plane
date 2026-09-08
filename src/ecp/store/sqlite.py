@@ -12,7 +12,8 @@ from typing import Optional, Type, TypeVar
 from pydantic import BaseModel
 
 from ecp.domain import (
-    AgentRun, Approval, Assumption, Decision, OpenQuestion, Report, Requirement, Source, TaskLink, WorkItem,
+    AgentRun, Approval, Assumption, Decision, OpenQuestion, Report, Requirement, Source, Task, TaskCandidate,
+    TaskLink, TaskState, WorkItem,
 )
 
 SCHEMA_VERSION = 1
@@ -64,6 +65,10 @@ CREATE TABLE IF NOT EXISTS agent_runs (id TEXT PRIMARY KEY, work_id TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, work_id TEXT NOT NULL, run_id TEXT NOT NULL,
   created_at TEXT NOT NULL, reviewed INTEGER NOT NULL DEFAULT 0, disputed INTEGER NOT NULL DEFAULT 0, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS approvals (id TEXT PRIMARY KEY, work_id TEXT NOT NULL, state TEXT NOT NULL, doc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tasks (
+  id TEXT PRIMARY KEY, source TEXT NOT NULL, ref TEXT NOT NULL, state TEXT NOT NULL,
+  work_id TEXT, last_seen TEXT NOT NULL, doc TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_tasks_identity ON tasks(source, ref);
 CREATE TABLE IF NOT EXISTS audit_log (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,
   target TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '');
@@ -269,9 +274,92 @@ class SQLiteRepository:
     def approvals_for(self, work_id: str) -> list[Approval]:
         return self._for("approvals", Approval, work_id)
 
+    # ---- tasks ----
+    def upsert_task(self, c: TaskCandidate) -> Task:
+        """One row per (source, ref). Seeing it again extends it; it never resets the age."""
+        from datetime import date as _date
+        today = _date.today()
+        row = self.con.execute("SELECT doc FROM tasks WHERE source=? AND ref=?", (c.source, c.ref)).fetchone()
+        if row:
+            t = _load(Task, row["doc"])
+            if t.last_seen != today:
+                t.times_seen += 1
+            t.last_seen = today
+            t.text = c.text or t.text          # sources reword; keep the latest wording
+            t.url = c.url or t.url
+            t.project = c.project or t.project
+            if t.state == TaskState.quiet:      # restated after going quiet means it is open again
+                t.state = TaskState.open
+            self.con.execute("UPDATE tasks SET state=?, work_id=?, last_seen=?, doc=? WHERE id=?",
+                             (t.state.value, t.work_id, t.last_seen.isoformat(), _dump(t), t.id))
+            return t
+        t = Task(source=c.source, ref=c.ref, text=c.text, kind=c.kind, project=c.project, url=c.url,
+                 first_seen=c.first_seen or today, last_seen=today,
+                 workspace_id=self.workspace_id, created_by=self.user)
+        self.con.execute("INSERT INTO tasks(id,source,ref,state,work_id,last_seen,doc) VALUES(?,?,?,?,?,?,?)",
+                         (t.id, t.source, t.ref, t.state.value, t.work_id, t.last_seen.isoformat(), _dump(t)))
+        self.audit(self.user, "task.new", f"{t.source}:{t.ref}", t.text[:80])
+        return t
+
+    def _save_task(self, t: Task) -> Task:
+        self.con.execute("UPDATE tasks SET state=?, work_id=?, last_seen=?, doc=? WHERE id=?",
+                         (t.state.value, t.work_id, t.last_seen.isoformat(), _dump(t), t.id))
+        return t
+
+    def get_task(self, task_id: str) -> Optional[Task]:
+        row = self.con.execute("SELECT doc FROM tasks WHERE id=?", (task_id,)).fetchone()
+        return _load(Task, row["doc"]) if row else None
+
+    def list_tasks(self, state: Optional[str] = None, source: Optional[str] = None) -> list[Task]:
+        sql, params = "SELECT doc FROM tasks", []
+        where = []
+        if state:
+            where.append("state=?"); params.append(state)
+        if source:
+            where.append("source=?"); params.append(source)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        return [_load(Task, r["doc"]) for r in self.con.execute(sql, tuple(params))]
+
+    def link_task_to_work(self, task_id: str, work_id: Optional[str]) -> Optional[Task]:
+        t = self.get_task(task_id)
+        if t is None:
+            return None
+        t.work_id = work_id
+        return self._save_task(t)
+
+    def close_task(self, task_id: str, by: str = "me", note: str = "", state: str = "done") -> Optional[Task]:
+        from datetime import datetime as _dt, timezone as _tz
+        t = self.get_task(task_id)
+        if t is None:
+            return None
+        t.state = TaskState(state)
+        t.closed_at = _dt.now(_tz.utc)
+        t.closed_by = by
+        t.note = note or t.note
+        self.audit(self.user, f"task.{state}", f"{t.source}:{t.ref}", by)
+        return self._save_task(t)
+
+    def reconcile_source(self, source: str, seen_refs: set[str], closes_its_own: bool) -> dict:
+        """What a source stopped returning. Gone quiet, or closed when the source's silence is a real close."""
+        quiet, closed = 0, 0
+        for t in self.list_tasks(source=source):
+            if t.ref in seen_refs or t.state in (TaskState.done, TaskState.dropped):
+                continue
+            if closes_its_own:
+                self.close_task(t.id, by="source", state="done"); closed += 1
+            elif t.state != TaskState.quiet:
+                t.state = TaskState.quiet; self._save_task(t); quiet += 1
+        return {"quiet": quiet, "closed": closed}
+
     def audit(self, actor: str, action: str, target: str, detail: str = "") -> None:
         self.con.execute("INSERT INTO audit_log(at,actor,action,target,detail) VALUES(?,?,?,?,?)",
                          (datetime.utcnow().isoformat(), actor, action, target, detail))
+
+    def last_action_at(self, action: str) -> Optional[str]:
+        row = self.con.execute("SELECT at FROM audit_log WHERE action=? ORDER BY seq DESC LIMIT 1",
+                               (action,)).fetchone()
+        return row["at"] if row else None
 
     def audit_tail(self, n: int = 20) -> list[dict]:
         rows = self.con.execute("SELECT at,actor,action,target,detail FROM audit_log ORDER BY seq DESC LIMIT ?", (n,))

@@ -1,16 +1,16 @@
 """The operations both front doors call. CLI and MCP server are thin over this."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from ecp.config import Config
 from ecp.context import build_context, render_context
 from ecp.domain import (
     Approval, ApprovalState, Assumption, Decision, Family, MessageMode, OpenQuestion, Report, Requirement,
-    RequirementStatus,
-    Source, TaskLink, TaskRelation, WorkItem, WorkStatus,
+    RequirementStatus, Source, Task, TaskCandidate, TaskLink, TaskRelation, TaskState, WorkItem, WorkStatus,
 )
+from ecp.sources import SourceStatus, build_sources
 from ecp.logging import bind, log
 from ecp.policy import Policy
 from ecp.store import Repository, SQLiteRepository
@@ -181,6 +181,75 @@ class Service:
             out += [a for a in self.repo.approvals_for(w.id) if a.state == ApprovalState.pending]
         return out
 
+    # ---- tasks and sync ----
+    def sync(self) -> dict:
+        """Pull every enabled source and reconcile. Read-only, and it never decides something is done
+        on its own: only a source that closes its own items may close a task here."""
+        sources, problems = build_sources(self.config)
+        statuses: list[dict] = []
+        summary = {"new": 0, "seen": 0, "quiet": 0, "closed": 0}
+        before = {(t.source, t.ref) for t in self.repo.list_tasks()}
+        for src in sources:
+            st = src.status()
+            entry = st.model_dump()
+            if not st.available:
+                entry["fetched"] = 0
+                statuses.append(entry)
+                log("sync.source_unavailable", source=src.name, detail=st.detail)
+                continue
+            try:
+                candidates = src.fetch()
+            except Exception as e:                      # a broken source must not stop the others
+                entry.update(available=False, detail=f"{type(e).__name__}: {e}", fetched=0)
+                statuses.append(entry)
+                log("sync.source_failed", source=src.name, error=str(e))
+                continue
+            seen: set[str] = set()
+            for c in candidates:
+                t = self.repo.upsert_task(c)
+                seen.add(c.ref)
+                summary["new" if (c.source, c.ref) not in before else "seen"] += 1
+                if t.work_id is None:
+                    for provider, ref in c.correlate:
+                        matches = self.repo.find_work_by_source_ref(provider, ref)
+                        if len(matches) == 1:           # deterministic only; anything ambiguous is left alone
+                            self.repo.link_task_to_work(t.id, matches[0].id)
+                            break
+            rec = self.repo.reconcile_source(src.name, seen, getattr(src, "closes_its_own", False))
+            summary["quiet"] += rec["quiet"]
+            summary["closed"] += rec["closed"]
+            entry["fetched"] = len(candidates)
+            statuses.append(entry)
+        self.repo.audit(self.config.user, "sync", "tasks", str(summary))
+        log("sync.done", **summary)
+        return {"summary": summary, "sources": statuses, "problems": problems,
+                "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+
+    def source_status(self) -> list[SourceStatus]:
+        sources, _ = build_sources(self.config)
+        return [s.status() for s in sources]
+
+    def tasks(self, state: str | None = "open") -> list[Task]:
+        items = self.repo.list_tasks(state)
+        return sorted(items, key=lambda t: (-t.age_days, t.source, t.ref))
+
+    def close_task(self, task_id: str, note: str = "", drop: bool = False) -> Task:
+        t = self.repo.close_task(task_id, by="me", note=note, state="dropped" if drop else "done")
+        if t is None:
+            raise KeyError(f"task {task_id} does not exist")
+        return t
+
+    def push_task(self, candidate: TaskCandidate) -> Task:
+        """For sources this process cannot reach itself: an agent session that has the tools pushes
+        what it found. Same identity rule, same ageing, same refusal to guess at completion."""
+        t = self.repo.upsert_task(candidate)
+        for provider, ref in candidate.correlate:
+            if t.work_id is None:
+                matches = self.repo.find_work_by_source_ref(provider, ref)
+                if len(matches) == 1:
+                    self.repo.link_task_to_work(t.id, matches[0].id)
+        return t
+
     def today(self) -> dict:
         """What matters now: reports waiting, approvals waiting, work in flight, questions owed to someone."""
         reps = self.inbox()
@@ -191,10 +260,17 @@ class Service:
                                   "target_person": q.target_person, "draft_answer": q.draft_answer, "id": q.id})
         in_flight = [w for w in self.repo.list_work() if w.status in
                      {WorkStatus.implementing, WorkStatus.ready, WorkStatus.triaging, WorkStatus.inbox}]
+        tasks = self.tasks("open")
+        quiet = self.repo.list_tasks("quiet")
         return {
             "reports_waiting": [r.model_dump(mode="json") for r in reps],
             "disputed": sum(1 for r in reps if r.disputed),
             "approvals_waiting": [a.model_dump(mode="json") for a in self.pending_approvals()],
             "in_flight": [w.model_dump(mode="json") for w in in_flight],
             "open_questions": questions,
+            "tasks": [dict(t.model_dump(mode="json"), age_days=t.age_days, quiet_days=t.quiet_days) for t in tasks],
+            "quiet_tasks": [dict(t.model_dump(mode="json"), age_days=t.age_days) for t in quiet],
+            "last_sync": self.repo.last_action_at("sync"),  # type: ignore[attr-defined]
+            "task_counts": {"open": len(tasks), "quiet": len(quiet), "stale": sum(1 for t in tasks if t.age_days >= 21),
+                            "by_source": {s: sum(1 for t in tasks if t.source == s) for s in sorted({t.source for t in tasks})}},
         }
