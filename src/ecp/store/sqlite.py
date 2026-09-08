@@ -1,0 +1,278 @@
+"""SQLite repository. One file, WAL mode, schema created on first open, migrated by version."""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+from datetime import datetime
+from pathlib import Path
+from typing import Optional, Type, TypeVar
+
+from pydantic import BaseModel
+
+from ecp.domain import (
+    AgentRun, Approval, Assumption, Decision, OpenQuestion, Report, Requirement, Source, TaskLink, WorkItem,
+)
+
+SCHEMA_VERSION = 1
+
+
+class _Locked:
+    """Serialises every statement onto one connection. Keeps `with self.con:` working as a transaction."""
+
+    def __init__(self, con: sqlite3.Connection, lock: "threading.RLock"):
+        self._con = con
+        self._lock = lock
+
+    def execute(self, sql: str, params: tuple = ()):
+        with self._lock:
+            return self._con.execute(sql, params)
+
+    def executescript(self, sql: str):
+        with self._lock:
+            return self._con.executescript(sql)
+
+    def __enter__(self):
+        self._lock.acquire()
+        return self._con.__enter__()
+
+    def __exit__(self, *exc):
+        try:
+            return self._con.__exit__(*exc)
+        finally:
+            self._lock.release()
+
+T = TypeVar("T", bound=BaseModel)
+
+# One JSON document per row, plus the columns we filter on. Cheap to evolve while the model is moving;
+# the Postgres implementation can normalise later behind the same protocol.
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS work_items (
+  id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, status TEXT NOT NULL, family TEXT NOT NULL,
+  title TEXT NOT NULL, updated_at TEXT NOT NULL, doc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sources (
+  id TEXT PRIMARY KEY, work_id TEXT NOT NULL, provider TEXT NOT NULL, ref TEXT NOT NULL, doc TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_sources_ref ON sources(provider, ref);
+CREATE TABLE IF NOT EXISTS requirements (id TEXT PRIMARY KEY, work_id TEXT NOT NULL, doc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS decisions (id TEXT PRIMARY KEY, work_id TEXT NOT NULL, doc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS assumptions (id TEXT PRIMARY KEY, work_id TEXT NOT NULL, doc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS open_questions (id TEXT PRIMARY KEY, work_id TEXT NOT NULL, resolved INTEGER NOT NULL DEFAULT 0, doc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS task_links (id TEXT PRIMARY KEY, work_id TEXT NOT NULL, doc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS agent_runs (id TEXT PRIMARY KEY, work_id TEXT NOT NULL, created_at TEXT NOT NULL, doc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, work_id TEXT NOT NULL, run_id TEXT NOT NULL,
+  created_at TEXT NOT NULL, reviewed INTEGER NOT NULL DEFAULT 0, disputed INTEGER NOT NULL DEFAULT 0, doc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS approvals (id TEXT PRIMARY KEY, work_id TEXT NOT NULL, state TEXT NOT NULL, doc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS audit_log (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,
+  target TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '');
+"""
+
+
+def _dump(m: BaseModel) -> str:
+    return m.model_dump_json()
+
+
+def _load(cls: Type[T], doc: str) -> T:
+    return cls.model_validate_json(doc)
+
+
+class SQLiteRepository:
+    def __init__(self, path: str | os.PathLike[str] | None = None, workspace_id: str = "default", user: str = "me"):
+        p = Path(os.path.expanduser(str(path or os.environ.get("ECP_DB", "~/.local/share/ecp/ecp.sqlite"))))
+        if str(p) != ":memory:":
+            p.parent.mkdir(parents=True, exist_ok=True)
+        self.path = p
+        self.workspace_id = workspace_id
+        self.user = user
+        # check_same_thread=False plus one lock: the web server answers on worker threads, and this is a
+        # single-user local store, so one serialised connection is simpler and safer than a pool.
+        self._raw = sqlite3.connect(str(p), isolation_level=None, check_same_thread=False)
+        self._raw.row_factory = sqlite3.Row
+        self._lock = threading.RLock()
+        self.con = _Locked(self._raw, self._lock)
+        if str(p) != ":memory:":
+            self.con.execute("PRAGMA journal_mode=WAL")
+        self.con.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        row = self.con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        if row is None:
+            self.con.execute("INSERT INTO meta(key,value) VALUES('schema_version',?)", (str(SCHEMA_VERSION),))
+        # future: step migrations from int(row['value']) to SCHEMA_VERSION
+
+    # ---- work ----
+    def next_work_id(self) -> str:
+        with self.con:
+            row = self.con.execute("SELECT value FROM meta WHERE key='work_seq'").fetchone()
+            n = int(row["value"]) + 1 if row else 1
+            self.con.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('work_seq',?)", (str(n),))
+        return f"WORK-{n}"
+
+    def add_work(self, item: WorkItem) -> WorkItem:
+        self.con.execute(
+            "INSERT INTO work_items(id,workspace_id,status,family,title,updated_at,doc) VALUES(?,?,?,?,?,?,?)",
+            (item.id, item.workspace_id, item.status.value, item.family.value, item.title,
+             item.updated_at.isoformat(), _dump(item)))
+        self.audit(self.user, "work.create", item.id, item.title)
+        return item
+
+    def get_work(self, work_id: str) -> Optional[WorkItem]:
+        row = self.con.execute("SELECT doc FROM work_items WHERE id=?", (work_id,)).fetchone()
+        return _load(WorkItem, row["doc"]) if row else None
+
+    def update_work(self, item: WorkItem) -> WorkItem:
+        item.updated_at = datetime.now(item.updated_at.tzinfo)
+        self.con.execute(
+            "UPDATE work_items SET status=?,family=?,title=?,updated_at=?,doc=? WHERE id=?",
+            (item.status.value, item.family.value, item.title, item.updated_at.isoformat(), _dump(item), item.id))
+        self.audit(self.user, "work.update", item.id, item.status.value)
+        return item
+
+    def list_work(self, status: Optional[str] = None) -> list[WorkItem]:
+        if status:
+            rows = self.con.execute("SELECT doc FROM work_items WHERE status=? ORDER BY updated_at DESC", (status,))
+        else:
+            rows = self.con.execute("SELECT doc FROM work_items ORDER BY updated_at DESC")
+        return [_load(WorkItem, r["doc"]) for r in rows]
+
+    def search_work(self, text: str) -> list[WorkItem]:
+        like = f"%{text}%"
+        rows = self.con.execute(
+            "SELECT doc FROM work_items WHERE id LIKE ? OR title LIKE ? OR doc LIKE ? ORDER BY updated_at DESC",
+            (like, like, like))
+        return [_load(WorkItem, r["doc"]) for r in rows]
+
+    # ---- attachments ----
+    def _add(self, table: str, m: BaseModel, extra: dict | None = None) -> BaseModel:
+        cols = {"id": m.id, "work_id": m.work_id, "doc": _dump(m)}  # type: ignore[attr-defined]
+        cols.update(extra or {})
+        keys = ",".join(cols); qs = ",".join("?" * len(cols))
+        self.con.execute(f"INSERT INTO {table}({keys}) VALUES({qs})", tuple(cols.values()))
+        return m
+
+    def _for(self, table: str, cls: Type[T], work_id: str, where: str = "", params: tuple = ()) -> list[T]:
+        rows = self.con.execute(f"SELECT doc FROM {table} WHERE work_id=? {where} ORDER BY rowid", (work_id, *params))
+        return [_load(cls, r["doc"]) for r in rows]
+
+    def add_source(self, s: Source) -> Source:
+        self._add("sources", s, {"provider": s.provider, "ref": s.ref})
+        self.audit(self.user, "source.add", s.work_id, f"{s.provider}:{s.ref}")
+        return s
+
+    def sources_for(self, work_id: str) -> list[Source]:
+        return self._for("sources", Source, work_id)
+
+    def find_work_by_source_ref(self, provider: str, ref: str) -> list[WorkItem]:
+        rows = self.con.execute(
+            "SELECT DISTINCT w.doc FROM sources s JOIN work_items w ON w.id=s.work_id WHERE s.provider=? AND s.ref=?",
+            (provider, ref))
+        return [_load(WorkItem, r["doc"]) for r in rows]
+
+    def add_requirement(self, r: Requirement) -> Requirement:
+        return self._add("requirements", r)  # type: ignore[return-value]
+
+    def requirements_for(self, work_id: str) -> list[Requirement]:
+        return self._for("requirements", Requirement, work_id)
+
+    def add_decision(self, d: Decision) -> Decision:
+        self._add("decisions", d); self.audit(self.user, "decision.add", d.work_id, d.statement[:80]); return d
+
+    def decisions_for(self, work_id: str) -> list[Decision]:
+        return self._for("decisions", Decision, work_id)
+
+    def add_assumption(self, a: Assumption) -> Assumption:
+        return self._add("assumptions", a)  # type: ignore[return-value]
+
+    def assumptions_for(self, work_id: str) -> list[Assumption]:
+        return self._for("assumptions", Assumption, work_id)
+
+    def add_question(self, q: OpenQuestion) -> OpenQuestion:
+        return self._add("open_questions", q, {"resolved": int(q.resolved)})  # type: ignore[return-value]
+
+    def questions_for(self, work_id: str, open_only: bool = False) -> list[OpenQuestion]:
+        return self._for("open_questions", OpenQuestion, work_id, "AND resolved=0" if open_only else "")
+
+    def resolve_question(self, question_id: str, resolution: str) -> Optional[OpenQuestion]:
+        row = self.con.execute("SELECT doc FROM open_questions WHERE id=?", (question_id,)).fetchone()
+        if not row:
+            return None
+        q = _load(OpenQuestion, row["doc"]); q.resolved = True; q.resolution = resolution
+        self.con.execute("UPDATE open_questions SET resolved=1, doc=? WHERE id=?", (_dump(q), q.id))
+        self.audit(self.user, "question.resolve", q.work_id, resolution[:80])
+        return q
+
+    def add_task_link(self, t: TaskLink) -> TaskLink:
+        return self._add("task_links", t)  # type: ignore[return-value]
+
+    def task_links_for(self, work_id: str) -> list[TaskLink]:
+        return self._for("task_links", TaskLink, work_id)
+
+    # ---- runs, reports, approvals ----
+    def add_run(self, r: AgentRun) -> AgentRun:
+        self._add("agent_runs", r, {"created_at": r.created_at.isoformat()})
+        self.audit(self.user, "run.create", r.work_id, f"{r.runner}/{r.role}")
+        return r
+
+    def update_run(self, r: AgentRun) -> AgentRun:
+        self.con.execute("UPDATE agent_runs SET doc=? WHERE id=?", (_dump(r), r.id)); return r
+
+    def get_run(self, run_id: str) -> Optional[AgentRun]:
+        row = self.con.execute("SELECT doc FROM agent_runs WHERE id=?", (run_id,)).fetchone()
+        return _load(AgentRun, row["doc"]) if row else None
+
+    def runs_for(self, work_id: str, limit: int = 5) -> list[AgentRun]:
+        rows = self.con.execute(
+            "SELECT doc FROM agent_runs WHERE work_id=? ORDER BY created_at DESC LIMIT ?", (work_id, limit))
+        return [_load(AgentRun, r["doc"]) for r in rows]
+
+    def add_report(self, r: Report) -> Report:
+        if not r.id:
+            from ecp.domain import new_id
+            r.id = new_id()
+        self.con.execute(
+            "INSERT INTO reports(id,work_id,run_id,created_at,reviewed,disputed,doc) VALUES(?,?,?,?,0,?,?)",
+            (r.id, r.work_id, r.run_id, r.created_at.isoformat(), int(r.disputed), _dump(r)))
+        self.audit(self.user, "report.add", r.work_id, r.verdict.value)
+        return r
+
+    def get_report(self, report_id: str) -> Optional[Report]:
+        row = self.con.execute("SELECT doc FROM reports WHERE id=?", (report_id,)).fetchone()
+        return _load(Report, row["doc"]) if row else None
+
+    def latest_report(self, work_id: str) -> Optional[Report]:
+        row = self.con.execute(
+            "SELECT doc FROM reports WHERE work_id=? ORDER BY created_at DESC LIMIT 1", (work_id,)).fetchone()
+        return _load(Report, row["doc"]) if row else None
+
+    def inbox(self) -> list[Report]:
+        rows = self.con.execute(
+            "SELECT doc FROM reports WHERE reviewed=0 ORDER BY disputed DESC, created_at ASC")
+        return [_load(Report, r["doc"]) for r in rows]
+
+    def mark_reviewed(self, report_id: str, outcome: str) -> None:
+        self.con.execute("UPDATE reports SET reviewed=1 WHERE id=?", (report_id,))
+        self.audit(self.user, f"report.{outcome}", report_id)
+
+    def add_approval(self, a: Approval) -> Approval:
+        self._add("approvals", a, {"state": a.state.value})
+        self.audit(self.user, "approval.create", a.work_id, f"{a.action} {a.target}")
+        return a
+
+    def update_approval(self, a: Approval) -> Approval:
+        self.con.execute("UPDATE approvals SET state=?, doc=? WHERE id=?", (a.state.value, _dump(a), a.id))
+        self.audit(self.user, f"approval.{a.state.value}", a.work_id, f"{a.action} {a.target}")
+        return a
+
+    def approvals_for(self, work_id: str) -> list[Approval]:
+        return self._for("approvals", Approval, work_id)
+
+    def audit(self, actor: str, action: str, target: str, detail: str = "") -> None:
+        self.con.execute("INSERT INTO audit_log(at,actor,action,target,detail) VALUES(?,?,?,?,?)",
+                         (datetime.utcnow().isoformat(), actor, action, target, detail))
+
+    def audit_tail(self, n: int = 20) -> list[dict]:
+        rows = self.con.execute("SELECT at,actor,action,target,detail FROM audit_log ORDER BY seq DESC LIMIT ?", (n,))
+        return [dict(r) for r in rows]

@@ -1,0 +1,42 @@
+# Engineering Control Plane configuration. Secrets never live here; they come from the environment.
+[workspace]
+id = "default"
+user = "me"
+
+[store]
+# sqlite or postgres. Postgres arrives in release 0.3.
+kind = "sqlite"
+path = "~/.local/share/ecp/ecp.sqlite"
+
+[verification]
+# off | cross-vendor | always
+default = "off"
+[verification.by_family]
+build = "cross-vendor"
+investigate = "cross-vendor"
+
+[runners.claude]
+vendor = "anthropic"
+command = "claude"
+[runners.codex]
+vendor = "openai"
+command = "codex"
+
+[policy]
+# read | prepare | publish. Anything under publish waits for an approval record.
+[policy.slack]
+search = "read"
+fetch = "read"
+post = "publish"
+mode = "paste"           # paste | post. Slack posts are always handed to the user as paste-ready text.
+[policy.jira]
+search = "read"
+fetch = "read"
+comment = "publish"
+transition = "publish"
+[policy.github]
+search = "read"
+fetch = "read"
+review = "publish"
+draft_pr = "prepare"
+merge = "publish"

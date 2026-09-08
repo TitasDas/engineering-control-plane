@@ -1,0 +1,239 @@
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const api = (u, o) => fetch(u, o).then(r => r.ok ? r.json() : r.json().then(e => Promise.reject(e)));
+const post = (u, b) => api(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
+
+const TABS = [["today", "Today"], ["inbox", "Inbox"], ["work", "Work"], ["board", "Board"]];
+let tab = location.hash.slice(1) || "today";
+let picked = null, state = {};
+
+function ago(iso) {
+  const m = Math.floor((Date.now() - new Date(iso)) / 60000);
+  if (m < 60) return `${Math.max(m, 0)}m`;
+  if (m < 1440) return `${Math.floor(m / 60)}h`;
+  return `${Math.floor(m / 1440)}d`;
+}
+const VERDICT = { done: "done", done_with_caveats: "caveats", blocked: "blocked", needs_decision: "decision" };
+const vclass = v => v === "done" ? "done" : v === "blocked" ? "blocked" : "dec";
+
+function toast(msg) {
+  const el = document.createElement("div"); el.className = "toast"; el.textContent = msg;
+  document.body.appendChild(el); setTimeout(() => el.remove(), 2600);
+}
+async function copy(text, what) {
+  try { await navigator.clipboard.writeText(text); toast(`${what} copied. Paste it yourself.`); }
+  catch { toast("Select the text and copy it."); }
+}
+
+function nav() {
+  $("#nav").innerHTML = TABS.map(([k, label]) => {
+    const n = k === "inbox" ? (state.inbox || []).length : k === "today" ? (state.today?.approvals_waiting || []).length : 0;
+    return `<button data-tab="${k}" class="${k === tab ? "on" : ""}">${label}${n ? `<span class="n">${n}</span>` : ""}</button>`;
+  }).join("");
+  $("#nav").querySelectorAll("button").forEach(b => b.onclick = () => { tab = b.dataset.tab; picked = null; location.hash = tab; render(); });
+}
+
+async function load() {
+  const [today, inbox, work] = await Promise.all([api("/api/today"), api("/api/inbox"), api("/api/work")]);
+  state = { today, inbox, work };
+}
+
+// ---------- Today ----------
+function viewToday() {
+  const t = state.today, reps = t.reports_waiting || [], apps = t.approvals_waiting || [];
+  const q = t.open_questions || [], flight = t.in_flight || [];
+  return `
+  <div class="hdr"><h2>Today</h2><span class="sub">${reps.length} report${reps.length === 1 ? "" : "s"} to check${t.disputed ? `, ${t.disputed} disputed` : ""} · ${apps.length} message${apps.length === 1 ? "" : "s"} waiting on you · ${flight.length} in flight</span></div>
+  <div class="cards">
+    <div class="pane"><h3>Reports waiting${t.disputed ? ` · <span class="pill disputed">${t.disputed} disputed</span>` : ""}</h3>
+      ${reps.length ? reps.map(r => `<div class="row" data-goto="inbox" data-id="${r.id}">
+        <span class="id">${esc(r.work_id)}</span>
+        <span>${esc(r.understood.slice(0, 74))}${r.understood.length > 74 ? "…" : ""}
+          <span class="pill ${vclass(r.verdict)}">${VERDICT[r.verdict]}</span>
+          ${r.independent_check ? `<span class="pill ${r.independent_check.stance === "disputes" ? "disputed" : "done"}">${r.independent_check.stance === "disputes" ? "disputed" : "checked"}</span>` : ""}</span>
+        <span class="age">${ago(r.created_at)}</span></div>`).join("") : `<div class="empty">Nothing to check. Dispatch something.</div>`}
+    </div>
+    <div class="pane"><h3>Messages waiting on your yes</h3>
+      ${apps.length ? apps.map(a => `<div class="row" data-goto="inbox"><span class="id">${esc(a.mode)}</span>
+        <span>${esc(a.target)} · ${esc(a.summary)}</span><span class="age">${ago(a.created_at)}</span></div>`).join("")
+      : `<div class="empty">Nothing pending. Nothing has been sent.</div>`}
+    </div>
+    <div class="pane"><h3>Questions owed to someone</h3>
+      ${q.length ? q.map(x => `<div class="row" data-goto="work" data-id="${x.work_id}"><span class="id">${esc(x.work_id)}</span>
+        <span>${esc(x.question)}${x.target_person ? ` <span class="pill">for ${esc(x.target_person)}</span>` : ""}</span><span class="age"></span></div>`).join("")
+      : `<div class="empty">No open questions.</div>`}
+    </div>
+    <div class="pane"><h3>In flight</h3>
+      ${flight.length ? flight.map(w => `<div class="row" data-goto="work" data-id="${w.id}"><span class="id">${esc(w.id)}</span>
+        <span>${esc(w.title)} <span class="pill">${esc(w.family)}</span></span><span class="age">${esc(w.status)}</span></div>`).join("")
+      : `<div class="empty">Nothing in flight.</div>`}
+    </div>
+  </div>`;
+}
+
+// ---------- Inbox ----------
+function reportHtml(r) {
+  const c = r.independent_check;
+  const part = (n, label, inner) => `<div class="part"><div class="eyebrow">${n} · ${label}</div>${inner}</div>`;
+  const list = xs => xs && xs.length ? `<ul>${xs.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : `<p class="note">none</p>`;
+  return `
+  <div class="body">
+    ${part(1, "what I understood", `<p>${esc(r.understood)}</p><p class="note">Done means: ${esc(r.done_means)}</p>`)}
+    ${part(2, "verdict", `<p><span class="pill ${vclass(r.verdict)}">${VERDICT[r.verdict]}</span> ${esc(r.verdict_line)}</p>`)}
+    ${part(3, "what I did", list(r.did))}
+    ${part(4, "evidence", r.evidence.length ? r.evidence.map(e => `<div class="ev"><span class="k">${esc(e.label)} · ${esc(e.kind)}</span><span>${esc(e.ref)}<br><span class="note">proves: ${esc(e.proves)}</span></span></div>`).join("") : `<p class="note">none</p>`)}
+    ${part(5, "check it in two minutes", list(r.check_in_two_minutes))}
+    ${part(6, "not done, assumed", `${list(r.not_done)}${r.assumptions && r.assumptions.length ? `<p class="note">assumed:</p>${list(r.assumptions)}` : ""}`)}
+    ${c ? `<div class="part"><div class="eyebrow">7 · independent check · ${esc(c.vendor)}${c.same_vendor ? " (same vendor, none other configured)" : ""}</div>
+      <div class="check7 ${c.stance === "agrees" ? "agrees" : ""}"><b>${esc(c.stance.replace("_", " "))}</b>${(c.notes || []).map(n => `<div>${esc(n)}</div>`).join("")}</div></div>`
+      : `<div class="part"><div class="eyebrow">7 · independent check</div><p class="note">Verification was off for this run.</p></div>`}
+    ${r.questions_for_user && r.questions_for_user.length ? `<div class="part"><div class="eyebrow">questions for me</div>
+      ${r.questions_for_user.map(q => `<div class="msg"><div class="top">draft answer ready</div><div style="padding:11px 12px">${esc(q.question)}<br><span class="note">${esc(q.draft_answer)}</span></div></div>`).join("")}</div>` : ""}
+    ${r.approvals && r.approvals.length ? `<div class="part"><div class="eyebrow">proposed messages · ${r.approvals.filter(a => a.state === "pending").length} pending</div>
+      ${r.approvals.map(a => msgHtml(a)).join("")}</div>` : ""}
+  </div>
+  <div class="actions">
+    <button class="btn primary" data-review="verified" data-id="${r.id}">Verified</button>
+    <button class="btn" data-review="sent_back" data-id="${r.id}">Send back with a note</button>
+    <button class="btn" data-review="rejected" data-id="${r.id}">Reject</button>
+    <span class="note">Nothing has been sent. Approving a Slack or email message hands you the text.</span>
+  </div>`;
+}
+function msgHtml(a) {
+  const decided = a.state !== "pending";
+  const modeLabel = { post: "the ECP posts this after your yes", paste: "paste-ready, you post it", draft: "saved as a draft for you to send" }[a.mode];
+  return `<div class="msg">
+    <div class="top"><b>${esc(a.target)}</b><span class="pill ${a.mode === "post" ? "done" : "dec"}">${esc(a.mode)}</span><span>${modeLabel}</span>
+      ${decided ? `<span class="pill ${a.state === "approved" ? "done" : "blocked"}">${esc(a.state)}</span>` : ""}</div>
+    <textarea id="pay-${a.id}" ${decided ? "readonly" : ""}>${esc(a.payload)}</textarea>
+    <div class="acts">
+      ${decided ? `<span class="note">${esc(a.result || a.state)}</span>`
+    : `<button class="btn small primary" data-approve="${a.id}">Approve</button>
+           <button class="btn small" data-reject="${a.id}">Reject</button>`}
+      <button class="btn small" data-copy="${a.id}">Copy</button>
+    </div></div>`;
+}
+function viewInbox() {
+  const reps = state.inbox;
+  if (!reps.length) return `<div class="hdr"><h2>Inbox</h2></div><div class="pane"><div class="empty">Empty. Every report you have checked is gone from here.</div></div>`;
+  const cur = reps.find(r => r.id === picked) || reps[0];
+  picked = cur.id;
+  return `<div class="hdr"><h2>Inbox</h2><span class="sub">${reps.length} to read, disputed first. Two minutes each.</span></div>
+  <div class="two">
+    <div class="pane"><h3>Reports</h3>
+      ${reps.map(r => `<div class="row ${r.id === cur.id ? "on" : ""}" data-pick="${r.id}">
+        <span class="id">${esc(r.work_id)}</span>
+        <span>${esc(r.work_title)}<br><span class="pill ${vclass(r.verdict)}">${VERDICT[r.verdict]}</span>
+        ${r.independent_check ? `<span class="pill ${r.disputed ? "disputed" : "done"}">${r.disputed ? "disputed" : "checked"}</span>` : ""}</span>
+        <span class="age">${ago(r.created_at)}</span></div>`).join("")}
+    </div>
+    <div class="pane"><h3>${esc(cur.work_id)} · report${cur.independent_check ? ` · checked by ${esc(cur.independent_check.vendor)}` : ""}</h3>${reportHtml(cur)}</div>
+  </div>`;
+}
+
+// ---------- Work ----------
+function viewWork() {
+  if (picked && picked.startsWith("WORK-")) return `<div id="wd">loading…</div>`;
+  const ws = state.work;
+  return `<div class="hdr"><h2>Work</h2><span class="sub">${ws.length} item${ws.length === 1 ? "" : "s"}. One record per task: what it is, where it came from, what was decided, what ran.</span></div>
+  <div class="cards">${ws.map(w => `<div class="card" data-goto="work" data-id="${w.id}" style="cursor:pointer">
+    <h4>${esc(w.title)}</h4><div class="note">${esc(w.goal || "no goal recorded")}</div>
+    <div class="meta"><span class="pill">${esc(w.id)}</span><span class="pill">${esc(w.family)} task</span><span class="pill ${w.status === "done" ? "done" : ""}">status ${esc(w.status).replace(/_/g, " ")}</span></div>
+  </div>`).join("") || `<div class="empty">No work items yet.</div>`}</div>`;
+}
+async function renderWorkDetail(id) {
+  const d = await api(`/api/work/${id}`), ctx = await api(`/api/work/${id}/context`);
+  const w = d.work;
+  const sec = (title, rows) => rows.length ? `<div class="part"><div class="eyebrow">${title}</div>${rows.join("")}</div>` : "";
+  $("#wd").innerHTML = `
+  <div class="hdr"><button class="btn small" data-goto="work" data-id="">← Work</button><h2>${esc(w.title)}</h2>
+    <span class="pill">${esc(w.id)}</span><span class="pill">${esc(w.family)} task</span><span class="pill">status ${esc(w.status).replace(/_/g, " ")}</span></div>
+  <div class="two">
+    <div class="pane"><h3>Record</h3><div class="body">
+      <div class="kv"><span class="k">goal</span><span>${esc(w.goal || "—")}</span>
+      <span class="k">next</span><span>${esc(w.next_action || "—")}</span>
+      <span class="k">summary</span><span>${esc(w.summary || "—")}</span></div>
+      ${sec("sources", d.sources.map(s => `<div class="src"><span class="pill">${esc(s.provider)}:${esc(s.kind)}</span> ${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.ref)}</a>` : esc(s.ref)}${s.excerpt ? `<div class="note">${esc(s.excerpt.slice(0, 180))}</div>` : ""}</div>`))}
+      ${sec("decisions", d.decisions.map(x => `<div class="src">${esc(x.statement)}${x.decided_by ? ` <span class="note">(${esc(x.decided_by)})</span>` : ""}${x.rationale ? `<div class="note">${esc(x.rationale)}</div>` : ""}</div>`))}
+      ${sec("open questions", d.open_questions.filter(q => !q.resolved).map(x => `<div class="src">${esc(x.question)}${x.target_person ? ` <span class="pill">for ${esc(x.target_person)}</span>` : ""}${x.draft_answer ? `<div class="note">draft: ${esc(x.draft_answer)}</div>` : ""}</div>`))}
+      ${sec("requirements", d.requirements.map(x => `<div class="src"><span class="pill">${esc(x.status)}</span> ${esc(x.statement)}</div>`))}
+      ${sec("runs", d.runs.map(x => `<div class="src"><span class="pill">${esc(x.runner)}</span> ${esc(x.role)} · ${esc(x.status)} <span class="note">${esc(x.vendor)}</span></div>`))}
+      ${sec("approvals", d.approvals.map(x => `<div class="src"><span class="pill ${x.state === "approved" ? "done" : ""}">${esc(x.state)}</span> ${esc(x.action)} → ${esc(x.target)} <span class="pill">${esc(x.mode)}</span></div>`))}
+    </div></div>
+    <div class="pane"><h3>Context package an agent receives · profile ${esc(w.family)}</h3><div class="body">
+      <p class="note">This is what gets handed to Claude Code or Codex on dispatch, and what a verifier reads. Nothing is rebuilt by hand.</p>
+      <pre class="ctx">${esc(ctx.markdown)}</pre>
+      <button class="btn small" data-copyctx="1">Copy context</button>
+    </div></div>
+  </div>`;
+  $("#wd").querySelector("[data-copyctx]").onclick = () => copy(ctx.markdown, "Context");
+}
+
+// ---------- Board ----------
+const BOARD = [
+  ["Done", [["ECP-0", "Reconnaissance and plan", "Product", "P0"], ["ECP-1", "Task taxonomy: nine families, seven profiles", "Product", "P0"],
+  ["ECP-2", "Architecture, six figures, verification lever", "Product", "P0"], ["ECP-3", "Report format fixed at seven parts", "Product", "P0"],
+  ["ECP-4", "ADR-001, ADR-002, ADR-003", "Product", "Before P1"], ["ECP-5", "SQLite store, domain records, audit log", "Task records", "P1"],
+  ["ECP-6", "ecp CLI: new, attach, context, report, inbox", "CLI", "P1"], ["ECP-7", "MCP server: work_get_context and the rest", "MCP server", "P1"],
+  ["ECP-8", "Connector and runner protocols with fakes", "Plugins", "P1"], ["ECP-9", "Policy: read, prepare, publish", "Policy", "P1"],
+  ["ECP-10", "Web UI: Today, Inbox, Work, Board", "Web UI", "P1"]]],
+  ["In progress", [["ECP-11", "Wire the Claude Code runner to ecp dispatch", "Dispatch", "P2"]]],
+  ["To do", [["ECP-12", "Verifier run and the cross-vendor lever", "Dispatch", "P2", 1],
+  ["ECP-13", "Real connectors: GitHub via gh, Jira via Atlassian MCP", "Connectors", "P3"],
+  ["ECP-14", "Post an approved payload, record what went out", "Inbox and review", "P3", 1],
+  ["ECP-15", "Tasks layer: notes source wrapping loops, plus Jira and PR reviews", "Tasks", "P4"],
+  ["ECP-16", "Command Center card that opens this UI", "Surfaces", "P5"]]],
+];
+function viewBoard() {
+  return `<div class="hdr"><h2>Build board</h2><span class="sub">Release 0.1. One ticket per subsystem step, taken from the roadmap.</span></div>
+  <div class="board">${BOARD.map(([name, ts]) => `<div class="col"><h3><span>${name}</span><span>${ts.length}</span></h3>
+    ${ts.map(([id, t, sub, ph, human]) => `<div class="tick"><div class="t">${esc(t)}</div>
+      <div class="meta"><span class="pill">${esc(sub)}</span><span class="pill">${esc(ph)}</span>${human ? `<span class="pill dec">human step</span>` : ""}<span style="margin-left:auto">${esc(id)}</span></div></div>`).join("")}
+  </div>`).join("")}</div>`;
+}
+
+// ---------- render ----------
+async function render() {
+  await load(); nav();
+  const v = $("#view");
+  const vm = state.today?.verification || { default: "off", by_family: {} };
+  const byFam = Object.entries(vm.by_family || {}).filter(([, m]) => m !== vm.default).map(([f]) => f);
+  $("#verifymode").textContent = `verify: ${vm.default}` + (byFam.length ? ` · ${byFam.join(", ")} cross-vendor` : "");
+  $("#verifymode").title = "Cross-vendor verification: a model from the other vendor checks each report before you see it. Set in config.toml.";
+  if (tab === "today") v.innerHTML = viewToday();
+  else if (tab === "inbox") v.innerHTML = viewInbox();
+  else if (tab === "work") { v.innerHTML = viewWork(); if (picked && picked.startsWith("WORK-")) await renderWorkDetail(picked); }
+  else v.innerHTML = viewBoard();
+  wire();
+}
+function wire() {
+  document.querySelectorAll("[data-pick]").forEach(el => el.onclick = () => { picked = el.dataset.pick; render(); });
+  document.querySelectorAll("[data-goto]").forEach(el => el.onclick = () => {
+    tab = el.dataset.goto; picked = el.dataset.id || null; location.hash = tab; render();
+  });
+  document.querySelectorAll("[data-review]").forEach(el => el.onclick = async () => {
+    const outcome = el.dataset.review;
+    let note = "";
+    if (outcome === "sent_back") { note = prompt("What should the agent do differently?") || ""; if (!note) return; }
+    await post(`/api/reports/${el.dataset.id}/review`, { outcome, note });
+    picked = null; toast(outcome === "verified" ? "Verified. Nothing was sent." : outcome === "sent_back" ? "Sent back with your note." : "Rejected."); render();
+  });
+  document.querySelectorAll("[data-approve]").forEach(el => el.onclick = async () => {
+    const id = el.dataset.approve, payload = $(`#pay-${id}`).value;
+    const a = await post(`/api/approvals/${id}`, { approve: true, payload });
+    if (a.mode !== "post") await copy(payload, a.mode === "paste" ? "Message" : "Draft");
+    else toast("Approved. It will be posted when the connector is wired.");
+    render();
+  });
+  document.querySelectorAll("[data-reject]").forEach(el => el.onclick = async () => {
+    await post(`/api/approvals/${el.dataset.reject}`, { approve: false }); toast("Rejected."); render();
+  });
+  document.querySelectorAll("[data-copy]").forEach(el => el.onclick = () => copy($(`#pay-${el.dataset.copy}`).value, "Message"));
+}
+$("#theme").onclick = () => {
+  const cur = document.documentElement.getAttribute("data-theme");
+  const next = cur === "dark" ? "light" : cur === "light" ? "" : "dark";
+  next ? document.documentElement.setAttribute("data-theme", next) : document.documentElement.removeAttribute("data-theme");
+};
+window.addEventListener("hashchange", () => { const h = location.hash.slice(1); if (h && h !== tab) { tab = h; picked = null; render(); } });
+render();
