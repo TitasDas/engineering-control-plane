@@ -2,10 +2,55 @@ import pytest
 
 from ecp.config import Config
 from ecp.domain import (
-    Evidence, IndependentCheck, MessageMode, ProposedMessage, QuestionForUser, Report, Stance, Verdict,
+    Evidence, IndependentCheck, MessageMode, ProposedMessage, QuestionForUser, Report, Stance,
+    TaskCandidate, TaskKind, Verdict,
 )
 from ecp.service import Service
+from ecp.sources import SourceStatus
 from ecp.store import SQLiteRepository
+
+
+class FakeSource:
+    """Stands in for a real system: returns whatever the test hands it."""
+
+    def __init__(self, name="fake", items=None, available=True, closes_its_own=False, blow_up=False):
+        self.name = name
+        self.items = items or []
+        self._available = available
+        self.closes_its_own = closes_its_own
+        self.blow_up = blow_up
+
+    def status(self):
+        return SourceStatus(name=self.name, available=self._available, detail="test")
+
+    def fetch(self):
+        if self.blow_up:
+            raise RuntimeError("the API is down")
+        return self.items
+
+
+def cand(ref, text="a thing", first=None, kind=TaskKind.next_action, correlate=None):
+    return TaskCandidate(source="fake", ref=ref, text=text, kind=kind, first_seen=first,
+                         correlate=correlate or [])
+
+
+def patch(svc, *sources, monkeypatch=None):
+    import ecp.service as mod
+    monkeypatch.setattr(mod, "build_sources", lambda cfg: (list(sources), []))
+
+
+@pytest.fixture
+def fake_source():
+    return FakeSource
+
+
+@pytest.fixture
+def use_sources(monkeypatch):
+    """Point the service at fake sources instead of the real machine."""
+    def _use(*sources):
+        import ecp.service as mod
+        monkeypatch.setattr(mod, "build_sources", lambda cfg: (list(sources), []))
+    return _use
 
 
 @pytest.fixture

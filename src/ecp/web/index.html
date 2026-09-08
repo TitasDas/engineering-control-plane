@@ -29,8 +29,8 @@
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 "IBM Plex Sans",system-ui,-apple-system,sans-serif}
 h1,h2,h3{font-family:"IBM Plex Sans Condensed","IBM Plex Sans",system-ui,sans-serif;margin:0;text-wrap:balance}
 .mono,code{font-family:"IBM Plex Mono",ui-monospace,monospace}
-header{display:flex;align-items:center;gap:24px;padding:12px 22px;border-bottom:1px solid var(--rule);background:var(--bg2);position:sticky;top:0;z-index:5}
-.brand{display:flex;align-items:center;gap:10px;font-weight:600;font-family:"IBM Plex Sans Condensed",sans-serif;font-size:17px}
+header{display:flex;align-items:center;gap:18px;padding:12px 22px;flex-wrap:wrap;border-bottom:1px solid var(--rule);background:var(--bg2);position:sticky;top:0;z-index:5}
+.brand{display:flex;align-items:center;gap:10px;font-weight:600;font-family:"IBM Plex Sans Condensed",sans-serif;font-size:17px;white-space:nowrap}
 .mark{width:22px;height:22px;border:2px solid var(--accent);border-radius:4px;position:relative;flex:none}
 .mark::after{content:"";position:absolute;inset:4px 4px auto 4px;height:2px;background:var(--accent);box-shadow:0 5px 0 var(--accent)}
 nav{display:flex;gap:4px}
@@ -92,6 +92,17 @@ button.btn:disabled{opacity:.5;cursor:default}
 .src-chip.ok{border-color:var(--accent);color:var(--accent-ink)}
 .src-chip.off{border-color:var(--human);color:var(--human)}
 .filters{display:flex;gap:7px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+.orgbar{display:flex;gap:3px;padding:3px;background:var(--bg);border:1px solid var(--rule);border-radius:7px}
+.orgbar button{font:inherit;font-size:13px;padding:5px 12px;border-radius:5px;border:1px solid transparent;background:none;color:var(--ink2);cursor:pointer;display:flex;align-items:center;gap:7px;white-space:nowrap}
+.orgbar button:hover{color:var(--ink)}
+.orgbar button.on{background:var(--bg2);border-color:var(--rule);color:var(--ink);font-weight:500;box-shadow:var(--shadow)}
+.orgbar button.on.client{border-bottom:2px solid var(--accent)}
+.orgbar button.on.own{border-bottom:2px solid var(--human)}
+.orgbar button.on.personal{border-bottom:2px solid var(--muted)}
+.orgbar .c{font-family:"IBM Plex Mono",monospace;font-size:11px;opacity:.8}
+.orgbar .c.warn{color:var(--human);opacity:1}
+@media (max-width:1500px){.orgbar button{padding:5px 9px;font-size:12px}#verifymode{display:none}}
+@media (max-width:1100px){.brand span:last-child{display:none}}
 .btn.on{background:var(--ink);border-color:var(--ink);color:var(--bg2)}
 .row.task{grid-template-columns:44px 1fr auto;align-items:start;cursor:default}
 .row.task .age{font-weight:600}
@@ -115,7 +126,8 @@ pre.ctx{background:var(--bg);border:1px solid var(--rule);border-radius:6px;padd
 </head>
 <body>
 <header>
-  <div class="brand"><span class="mark"></span> Engineering Control Plane</div>
+  <div class="brand"><span class="mark"></span><span>Engineering Control Plane</span></div>
+  <div class="orgbar" id="orgbar"></div>
   <nav id="nav"></nav>
   <div class="right"><span id="verifymode" class="mono"></span><button class="btn small" id="theme">Theme</button></div>
 </header>

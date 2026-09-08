@@ -52,5 +52,6 @@ class NotesSource:
                 source=self.name, ref=loop["id"], text=loop["text"],
                 kind=KIND.get(loop.get("kind", ""), TaskKind.next_action),
                 project=loop.get("project", ""),
+                origin=loop.get("source", ""),
                 first_seen=date.fromisoformat(first) if first else None))
         return out

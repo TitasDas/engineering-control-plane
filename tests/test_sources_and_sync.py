@@ -4,47 +4,19 @@ from datetime import date, timedelta
 import pytest
 
 from ecp.domain import TaskCandidate, TaskKind, TaskState
-from ecp.sources import SourceStatus, TaskSource
+from ecp.sources import TaskSource
 from ecp.sources.registry import build_sources
 from ecp.config import Config
-
-
-class FakeSource:
-    """Stands in for a real system: returns whatever the test hands it."""
-
-    def __init__(self, name="fake", items=None, available=True, closes_its_own=False, blow_up=False):
-        self.name = name
-        self.items = items or []
-        self._available = available
-        self.closes_its_own = closes_its_own
-        self.blow_up = blow_up
-
-    def status(self):
-        return SourceStatus(name=self.name, available=self._available, detail="test")
-
-    def fetch(self):
-        if self.blow_up:
-            raise RuntimeError("the API is down")
-        return self.items
-
-
-def cand(ref, text="a thing", first=None, kind=TaskKind.next_action, correlate=None):
-    return TaskCandidate(source="fake", ref=ref, text=text, kind=kind, first_seen=first,
-                         correlate=correlate or [])
-
-
-def patch(svc, *sources, monkeypatch=None):
-    import ecp.service as mod
-    monkeypatch.setattr(mod, "build_sources", lambda cfg: (list(sources), []))
+from conftest import FakeSource, cand
 
 
 def test_fake_source_satisfies_the_protocol():
     assert isinstance(FakeSource(), TaskSource)
 
 
-def test_first_sync_creates_tasks_and_keeps_the_source_age(svc, monkeypatch):
+def test_first_sync_creates_tasks_and_keeps_the_source_age(svc, use_sources):
     old = date.today() - timedelta(days=30)
-    patch(svc, FakeSource(items=[cand("a", "one", first=old), cand("b", "two")]), monkeypatch=monkeypatch)
+    use_sources(FakeSource(items=[cand("a", "one", first=old), cand("b", "two")]))
     r = svc.sync()
     assert r["summary"]["new"] == 2
     ages = {t.ref: t.age_days for t in svc.tasks()}
@@ -52,9 +24,9 @@ def test_first_sync_creates_tasks_and_keeps_the_source_age(svc, monkeypatch):
     assert ages["b"] == 0
 
 
-def test_seeing_it_again_extends_rather_than_restarting(svc, monkeypatch):
+def test_seeing_it_again_extends_rather_than_restarting(svc, use_sources):
     src = FakeSource(items=[cand("a", "one")])
-    patch(svc, src, monkeypatch=monkeypatch)
+    use_sources(src)
     svc.sync()
     first = svc.tasks()[0]
     src.items = [cand("a", "one, reworded")]
@@ -65,9 +37,9 @@ def test_seeing_it_again_extends_rather_than_restarting(svc, monkeypatch):
     assert svc.sync()["summary"]["new"] == 0
 
 
-def test_a_task_that_stops_appearing_goes_quiet_not_done(svc, monkeypatch):
+def test_a_task_that_stops_appearing_goes_quiet_not_done(svc, use_sources):
     src = FakeSource(items=[cand("a")])
-    patch(svc, src, monkeypatch=monkeypatch)
+    use_sources(src)
     svc.sync()
     src.items = []
     svc.sync()
@@ -76,9 +48,9 @@ def test_a_task_that_stops_appearing_goes_quiet_not_done(svc, monkeypatch):
     assert t.closed_at is None
 
 
-def test_a_source_that_closes_its_own_may_close(svc, monkeypatch):
+def test_a_source_that_closes_its_own_may_close(svc, use_sources):
     src = FakeSource(items=[cand("org/repo#1")], closes_its_own=True)
-    patch(svc, src, monkeypatch=monkeypatch)
+    use_sources(src)
     svc.sync()
     src.items = []
     svc.sync()
@@ -86,9 +58,9 @@ def test_a_source_that_closes_its_own_may_close(svc, monkeypatch):
     assert t.state == TaskState.done and t.closed_by == "source"
 
 
-def test_a_quiet_task_reopens_when_it_is_restated(svc, monkeypatch):
+def test_a_quiet_task_reopens_when_it_is_restated(svc, use_sources):
     src = FakeSource(items=[cand("a")])
-    patch(svc, src, monkeypatch=monkeypatch)
+    use_sources(src)
     svc.sync(); src.items = []; svc.sync()
     assert svc.repo.list_tasks()[0].state == TaskState.quiet
     src.items = [cand("a")]
@@ -96,37 +68,36 @@ def test_a_quiet_task_reopens_when_it_is_restated(svc, monkeypatch):
     assert svc.repo.list_tasks()[0].state == TaskState.open
 
 
-def test_one_broken_source_does_not_stop_the_others(svc, monkeypatch):
-    patch(svc, FakeSource("bad", blow_up=True), FakeSource("good", items=[cand("a")]), monkeypatch=monkeypatch)
+def test_one_broken_source_does_not_stop_the_others(svc, use_sources):
+    use_sources(FakeSource("bad", blow_up=True), FakeSource("good", items=[cand("a")]))
     r = svc.sync()
     bad = [s for s in r["sources"] if s["name"] == "bad"][0]
     assert bad["available"] is False and "the API is down" in bad["detail"]
     assert len(svc.tasks()) == 1
 
 
-def test_an_unavailable_source_leaves_its_tasks_alone(svc, monkeypatch):
+def test_an_unavailable_source_leaves_its_tasks_alone(svc, use_sources):
     src = FakeSource(items=[cand("a")])
-    patch(svc, src, monkeypatch=monkeypatch)
+    use_sources(src)
     svc.sync()
     src._available = False
     svc.sync()
     assert svc.repo.list_tasks()[0].state == TaskState.open, "cannot reach it is not the same as it went away"
 
 
-def test_a_task_links_to_work_only_on_an_unambiguous_match(svc, monkeypatch):
+def test_a_task_links_to_work_only_on_an_unambiguous_match(svc, use_sources):
     w = svc.new_work("Review 289", family="review")
     svc.attach(w.id, "github", "pr", "org/repo#289")
-    patch(svc, FakeSource(items=[cand("org/repo#289", correlate=[("github", "org/repo#289")]),
-                                 cand("org/repo#999", correlate=[("github", "org/repo#999")])]),
-          monkeypatch=monkeypatch)
+    use_sources(FakeSource(items=[cand("org/repo#289", correlate=[("github", "org/repo#289")]),
+                                 cand("org/repo#999", correlate=[("github", "org/repo#999")])]))
     svc.sync()
     linked = {t.ref: t.work_id for t in svc.tasks()}
     assert linked["org/repo#289"] == w.id
     assert linked["org/repo#999"] is None, "no match means no guess"
 
 
-def test_only_i_close_a_task(svc, monkeypatch):
-    patch(svc, FakeSource(items=[cand("a")]), monkeypatch=monkeypatch)
+def test_only_i_close_a_task(svc, use_sources):
+    use_sources(FakeSource(items=[cand("a")]))
     svc.sync()
     t = svc.tasks()[0]
     closed = svc.close_task(t.id, note="done by hand")

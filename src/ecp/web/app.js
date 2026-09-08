@@ -6,6 +6,9 @@ const post = (u, b) => api(u, { method: "POST", headers: { "Content-Type": "appl
 const TABS = [["today", "Today"], ["tasks", "Tasks"], ["inbox", "Inbox"], ["work", "Work"], ["board", "Board"]];
 let tab = location.hash.slice(1) || "today";
 let picked = null, state = {};
+// The org is the frame everything else is read through: it survives a reload, and it can be linked
+// to, so a bookmark can open straight into one organisation.
+let org = new URLSearchParams(location.search).get("org") ?? localStorage.getItem("ecp.org") ?? "";
 
 function ago(iso) {
   const m = Math.floor((Date.now() - new Date(iso)) / 60000);
@@ -35,10 +38,36 @@ function nav() {
   $("#nav").querySelectorAll("button").forEach(b => b.onclick = () => { tab = b.dataset.tab; picked = null; location.hash = tab; render(); });
 }
 
+const q = extra => {
+  const p = new URLSearchParams(extra || {});
+  if (org) p.set("org", org);
+  const s = p.toString();
+  return s ? `?${s}` : "";
+};
+
 async function load() {
   const [today, inbox, work, tasks, sources] = await Promise.all([
-    api("/api/today"), api("/api/inbox"), api("/api/work"), api("/api/tasks?state=open"), api("/api/sources")]);
+    api(`/api/today${q()}`), api("/api/inbox"), api(`/api/work${q()}`),
+    api(`/api/tasks${q({ state: "open" })}`), api("/api/sources")]);
   state = { today, inbox, work, tasks, sources };
+}
+
+function orgbar() {
+  const orgs = state.today?.orgs || [];
+  const total = orgs.reduce((n, o) => n + o.open, 0);
+  const btn = (id, name, kind, n, stale) => `<button data-org="${id}" class="${org === id ? "on " + kind : ""}" ${stale ? `title="${stale} open three weeks or more"` : ""}>
+      ${esc(name)}<span class="c ${stale ? "warn" : ""}">${n}</span></button>`;
+  $("#orgbar").innerHTML = btn("", "All", "", total, 0) +
+    orgs.filter(o => o.open || o.id !== "unassigned").map(o => btn(o.id, o.name, o.kind, o.open, o.stale)).join("");
+  $("#orgbar").querySelectorAll("button").forEach(b => b.onclick = () => {
+    org = b.dataset.org;
+    localStorage.setItem("ecp.org", org);
+    const url = new URL(location.href);
+    org ? url.searchParams.set("org", org) : url.searchParams.delete("org");
+    history.replaceState(null, "", url);
+    picked = null;
+    render();
+  });
 }
 
 const KIND_LABEL = {
@@ -49,12 +78,13 @@ const KIND_LABEL = {
 const SOURCE_LABEL = { notes: "notes", github: "github", jira: "jira", slack: "slack", ecp: "ecp" };
 
 function ageClass(d) { return d >= 21 ? "dec" : d >= 7 ? "" : "done"; }
+function orgName(id) { return (state.today?.orgs || []).find(o => o.id === id)?.name || id; }
 
 function taskRow(t, showProject = true) {
   return `<div class="row task" data-task="${t.id}">
     <span class="age ${ageClass(t.age_days)}">${t.age_days}d</span>
     <span>${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.text)}</a>` : esc(t.text)}
-      <span class="sub2">${esc(SOURCE_LABEL[t.source] || t.source)}${showProject && t.project ? ` · ${esc(t.project)}` : ""}${t.work_id ? ` · <span class="pill done">${esc(t.work_id)}</span>` : ""}</span></span>
+      <span class="sub2">${org ? "" : `${esc(orgName(t.org))} · `}${esc(SOURCE_LABEL[t.source] || t.source)}${showProject && t.project ? ` · ${esc(t.project)}` : ""}${t.work_id ? ` · <span class="pill done">${esc(t.work_id)}</span>` : ""}</span></span>
     <span class="rowacts"><button class="btn small" data-done="${t.id}" title="Close it">Done</button><button class="btn small" data-drop="${t.id}" title="Not an action after all">Drop</button></span>
   </div>`;
 }
@@ -77,7 +107,7 @@ function viewToday() {
   const order = ["review", "ticket", "next_action", "waiting_for", "todo", "question"];
   const stale = counts.stale || 0;
   return `
-  <div class="hdr"><h2>Today</h2><span class="sub">${counts.open} open, oldest ${tasks.length ? tasks[0].age_days : 0} days${stale ? ` · ${stale} open three weeks or more` : ""}${counts.quiet ? ` · ${counts.quiet} gone quiet` : ""}${reps.length ? ` · ${reps.length} report${reps.length === 1 ? "" : "s"} to check` : ""}${apps.length ? ` · ${apps.length} message${apps.length === 1 ? "" : "s"} waiting on you` : ""}</span></div>
+  <div class="hdr"><h2>${org ? esc(orgName(org)) : "Today"}</h2><span class="sub">${counts.open} open, oldest ${tasks.length ? tasks[0].age_days : 0} days${stale ? ` · ${stale} open three weeks or more` : ""}${counts.quiet ? ` · ${counts.quiet} gone quiet` : ""}${reps.length ? ` · ${reps.length} report${reps.length === 1 ? "" : "s"} to check` : ""}${apps.length ? ` · ${apps.length} message${apps.length === 1 ? "" : "s"} waiting on you` : ""}</span></div>
   ${sourceStrip()}
   ${reps.length || apps.length ? `<div class="cards" style="margin-bottom:18px">
     ${reps.length ? `<div class="pane"><h3>Reports to check${t.disputed ? ` · <span class="pill disputed">${t.disputed} disputed</span>` : ""}</h3>
@@ -95,7 +125,7 @@ function viewToday() {
       return `<div class="pane"><h3>${esc(KIND_LABEL[k] || k)} · ${g.length}</h3>${g.map(x => taskRow(x)).join("")}</div>`;
     }).join("")}
   </div>
-  ${tasks.length ? "" : `<div class="pane"><div class="empty">Nothing open. Either the sources are quiet, or they could not be reached, see the chips above.</div></div>`}`;
+  ${tasks.length ? "" : `<div class="pane"><div class="empty">Nothing open${org ? ` in ${esc(orgName(org))}` : ""}. Either the sources are quiet, or they could not be reached, see the chips above.</div></div>`}`;
 }
 
 // ---------- Tasks ----------
@@ -238,7 +268,7 @@ function viewBoard() {
 
 // ---------- render ----------
 async function render() {
-  await load(); nav();
+  await load(); nav(); orgbar();
   const v = $("#view");
   const vm = state.today?.verification || { default: "off", by_family: {} };
   const byFam = Object.entries(vm.by_family || {}).filter(([, m]) => m !== vm.default).map(([f]) => f);

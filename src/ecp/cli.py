@@ -55,18 +55,32 @@ def init():
 @app.command()
 def new(title: str, goal: str = typer.Option("", "--goal"), family: str = typer.Option("build", "--family"),
         priority: str = typer.Option("normal", "--priority"), tag: list[str] = typer.Option([], "--tag"),
+        org: Optional[str] = typer.Option(None, "--org", help="which organisation this belongs to"),
         as_json: bool = typer.Option(False, "--json")):
     """Create a WORK item."""
     if family not in PROFILES:
         raise typer.BadParameter(f"family must be one of {', '.join(PROFILES)}")
-    w = svc().new_work(title, goal, family, priority, tag)
-    out(w, as_json, f"{w.id}  {w.title}")
+    try:
+        w = svc().new_work(title, goal, family, priority, tag, org)
+    except ValueError as e:
+        raise typer.BadParameter(str(e))
+    out(w, as_json, f"{w.id}  {w.title}  [{w.org}]")
 
 
 @app.command("list")
-def list_(status: Optional[str] = typer.Option(None, "--status"), as_json: bool = typer.Option(False, "--json")):
-    items = svc().list(status)
-    out(items, as_json, "\n".join(f"{w.id:9} {w.status.value:18} {w.family.value:12} {w.title}" for w in items) or "no work items")
+def list_(status: Optional[str] = typer.Option(None, "--status"), org: Optional[str] = typer.Option(None, "--org"),
+          as_json: bool = typer.Option(False, "--json")):
+    items = svc().list(status, org)
+    out(items, as_json, "\n".join(f"{w.id:9} {w.org:22} {w.status.value:18} {w.title}" for w in items) or "no work items")
+
+
+@app.command()
+def orgs(as_json: bool = typer.Option(False, "--json")):
+    """The organisations work is split into, and what is open in each."""
+    rows = svc().org_summary()
+    out(rows, as_json, "\n".join(
+        f"{r['id']:22} {r['name']:24} {r['open']:>4} open  {r['stale']:>3} over 3 weeks  oldest {r['oldest']}d"
+        for r in rows))
 
 
 @app.command()
@@ -242,10 +256,11 @@ def sources(as_json: bool = typer.Option(False, "--json")):
 
 @app.command()
 def tasks(state: str = typer.Option("open", "--state", help="open | quiet | done | dropped | all"),
+          org: Optional[str] = typer.Option(None, "--org", help="filter to one organisation"),
           as_json: bool = typer.Option(False, "--json")):
     """What I still owe, oldest first, with an age."""
-    items = svc().tasks(None if state == "all" else state)
-    lines = [f"{t.age_days:>4}d  {t.source:7} {t.kind.value:12} {(t.work_id or '-'):8} {t.text[:72]}" for t in items]
+    items = svc().tasks(None if state == "all" else state, org=org)
+    lines = [f"{t.age_days:>4}d  {t.org[:12]:12} {t.source:7} {t.kind.value:12} {t.text[:60]}" for t in items]
     out([dict(t.model_dump(mode="json"), age_days=t.age_days) for t in items], as_json,
         "\n".join(lines) + (f"\n{len(items)} open" if lines else "nothing open"))
 

@@ -39,6 +39,26 @@ from the environment only. If one is missing, the error names the variable.
 The launcher is safe to run twice: if the server is already up it just opens the tab.
 It listens on 127.0.0.1 only.
 
+## Organisations
+
+Work is split by organisation, and the switcher in the header is how you move between them. Ships
+with three: a client, your own products, and personal. Change them in `config.toml`.
+
+A task's org is decided by rules, never by reading its wording. A repository in the client's GitHub
+org is client work and everything else is your own, which is the rule `worksplit` already uses. Notes
+keep the split `loops` already makes between the advance notes, the hobby journal and the to-do list.
+Jira is matched on the project key. Anything no rule claims lands in the default org and stays visible
+there rather than being filed somewhere plausible.
+
+```bash
+ecp orgs                              # what is open in each
+ecp tasks --org example-client   # one organisation
+ecp new "A client fix" --org example-client
+```
+
+The selected org sticks between sessions and is in the URL, so `?org=example-client` is
+bookmarkable.
+
 ## Where the task list comes from
 
 `ecp sync` pulls every enabled source and reconciles what you owe. The app does the same on a timer,

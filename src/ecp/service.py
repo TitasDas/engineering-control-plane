@@ -10,6 +10,7 @@ from ecp.domain import (
     Approval, ApprovalState, Assumption, Decision, Family, MessageMode, OpenQuestion, Report, Requirement,
     RequirementStatus, Source, Task, TaskCandidate, TaskLink, TaskRelation, TaskState, WorkItem, WorkStatus,
 )
+from ecp.orgs import Orgs
 from ecp.sources import SourceStatus, build_sources
 from ecp.logging import bind, log
 from ecp.policy import Policy
@@ -21,6 +22,7 @@ class Service:
         self.repo = repo
         self.config = config or Config({})
         self.policy = policy or Policy(self.config.policy_table)
+        self.orgs = Orgs(self.config)
 
     @classmethod
     def open(cls, config_path: str | None = None, db_path: str | None = None) -> "Service":
@@ -30,10 +32,12 @@ class Service:
 
     # ---- work ----
     def new_work(self, title: str, goal: str = "", family: str = "build", priority: str = "normal",
-                 tags: list[str] | None = None) -> WorkItem:
+                 tags: list[str] | None = None, org: str | None = None) -> WorkItem:
+        if org and self.orgs.get(org) is None:
+            raise ValueError(f"unknown org '{org}'. Known: {', '.join(o.id for o in self.orgs)}")
         item = WorkItem(id=self.repo.next_work_id(), title=title, goal=goal, family=Family(family),
-                        priority=priority, tags=tags or [], workspace_id=self.config.workspace_id,
-                        created_by=self.config.user)
+                        priority=priority, tags=tags or [], org=org or self.orgs.default_id,
+                        workspace_id=self.config.workspace_id, created_by=self.config.user)
         self.repo.add_work(item)
         bind(work_id=item.id); log("work.created", title=title, family=family)
         return item
@@ -53,8 +57,13 @@ class Service:
     def search(self, text: str) -> list[WorkItem]:
         return self.repo.search_work(text)
 
-    def list(self, status: str | None = None) -> list[WorkItem]:
-        return self.repo.list_work(status)
+    def list(self, status: str | None = None, org: str | None = None) -> list[WorkItem]:
+        return self.repo.list_work(status, org)
+
+    def set_org(self, work_id: str, org: str) -> WorkItem:
+        if self.orgs.get(org) is None:
+            raise ValueError(f"unknown org '{org}'. Known: {', '.join(o.id for o in self.orgs)}")
+        w = self.get(work_id); w.org = org; return self.repo.update_work(w)
 
     # ---- attachments ----
     def attach(self, work_id: str, provider: str, kind: str, ref: str, url: str = "", title: str = "",
@@ -206,7 +215,8 @@ class Service:
                 continue
             seen: set[str] = set()
             for c in candidates:
-                t = self.repo.upsert_task(c)
+                org = self.orgs.classify(c.source, c.project, c.ref, c.origin)
+                t = self.repo.upsert_task(c, org)
                 seen.add(c.ref)
                 summary["new" if (c.source, c.ref) not in before else "seen"] += 1
                 if t.work_id is None:
@@ -229,9 +239,25 @@ class Service:
         sources, _ = build_sources(self.config)
         return [s.status() for s in sources]
 
-    def tasks(self, state: str | None = "open") -> list[Task]:
-        items = self.repo.list_tasks(state)
+    def tasks(self, state: str | None = "open", org: str | None = None) -> list[Task]:
+        items = self.repo.list_tasks(state, org=org)
         return sorted(items, key=lambda t: (-t.age_days, t.source, t.ref))
+
+    def org_summary(self) -> list[dict]:
+        """Every org with what is open in it, so the switcher can be read before it is clicked."""
+        open_tasks = self.repo.list_tasks("open")
+        out = []
+        for o in self.orgs:
+            mine = [t for t in open_tasks if t.org == o.id]
+            out.append({"id": o.id, "name": o.name, "kind": o.kind, "open": len(mine),
+                        "stale": sum(1 for t in mine if t.age_days >= 21),
+                        "oldest": max((t.age_days for t in mine), default=0)})
+        stray = [t for t in open_tasks if self.orgs.get(t.org) is None]
+        if stray:
+            out.append({"id": "unassigned", "name": "Unassigned", "kind": "none", "open": len(stray),
+                        "stale": sum(1 for t in stray if t.age_days >= 21),
+                        "oldest": max((t.age_days for t in stray), default=0)})
+        return out
 
     def close_task(self, task_id: str, note: str = "", drop: bool = False) -> Task:
         t = self.repo.close_task(task_id, by="me", note=note, state="dropped" if drop else "done")
@@ -242,7 +268,8 @@ class Service:
     def push_task(self, candidate: TaskCandidate) -> Task:
         """For sources this process cannot reach itself: an agent session that has the tools pushes
         what it found. Same identity rule, same ageing, same refusal to guess at completion."""
-        t = self.repo.upsert_task(candidate)
+        org = self.orgs.classify(candidate.source, candidate.project, candidate.ref, candidate.origin)
+        t = self.repo.upsert_task(candidate, org)
         for provider, ref in candidate.correlate:
             if t.work_id is None:
                 matches = self.repo.find_work_by_source_ref(provider, ref)
@@ -250,27 +277,31 @@ class Service:
                     self.repo.link_task_to_work(t.id, matches[0].id)
         return t
 
-    def today(self) -> dict:
+    def today(self, org: str | None = None) -> dict:
         """What matters now: reports waiting, approvals waiting, work in flight, questions owed to someone."""
-        reps = self.inbox()
+        work_ids = {w.id for w in self.repo.list_work(org=org)} if org else None
+        reps = [r for r in self.inbox() if work_ids is None or r.work_id in work_ids]
         questions = []
-        for w in self.repo.list_work():
+        for w in self.repo.list_work(org=org):
             for q in self.repo.questions_for(w.id, open_only=True):
                 questions.append({"work_id": w.id, "work_title": w.title, "question": q.question,
                                   "target_person": q.target_person, "draft_answer": q.draft_answer, "id": q.id})
-        in_flight = [w for w in self.repo.list_work() if w.status in
+        in_flight = [w for w in self.repo.list_work(org=org) if w.status in
                      {WorkStatus.implementing, WorkStatus.ready, WorkStatus.triaging, WorkStatus.inbox}]
-        tasks = self.tasks("open")
-        quiet = self.repo.list_tasks("quiet")
+        tasks = self.tasks("open", org=org)
+        quiet = self.repo.list_tasks("quiet", org=org)
         return {
             "reports_waiting": [r.model_dump(mode="json") for r in reps],
             "disputed": sum(1 for r in reps if r.disputed),
-            "approvals_waiting": [a.model_dump(mode="json") for a in self.pending_approvals()],
+            "approvals_waiting": [a.model_dump(mode="json") for a in self.pending_approvals()
+                                  if work_ids is None or a.work_id in work_ids],
             "in_flight": [w.model_dump(mode="json") for w in in_flight],
             "open_questions": questions,
             "tasks": [dict(t.model_dump(mode="json"), age_days=t.age_days, quiet_days=t.quiet_days) for t in tasks],
             "quiet_tasks": [dict(t.model_dump(mode="json"), age_days=t.age_days) for t in quiet],
             "last_sync": self.repo.last_action_at("sync"),  # type: ignore[attr-defined]
+            "org": org,
+            "orgs": self.org_summary(),
             "task_counts": {"open": len(tasks), "quiet": len(quiet), "stale": sum(1 for t in tasks if t.age_days >= 21),
                             "by_source": {s: sum(1 for t in tasks if t.source == s) for s in sorted({t.source for t in tasks})}},
         }

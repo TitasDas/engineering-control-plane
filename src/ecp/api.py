@@ -64,15 +64,15 @@ def create_app(service: Optional[Service] = None, sync_seconds: int = 0) -> Fast
         return FileResponse(WEB / "app.js", media_type="application/javascript")
 
     @app.get("/api/today")
-    def today():
-        d = svc.today()
+    def today(org: Optional[str] = None):
+        d = svc.today(org or None)
         v = svc.config.data.get("verification", {})
         d["verification"] = {"default": v.get("default", "off"), "by_family": v.get("by_family", {})}
         return d
 
     @app.get("/api/work")
-    def work_list(status: Optional[str] = None):
-        return [w.model_dump(mode="json") for w in svc.list(status)]
+    def work_list(status: Optional[str] = None, org: Optional[str] = None):
+        return [w.model_dump(mode="json") for w in svc.list(status, org or None)]
 
     @app.get("/api/work/{work_id}")
     def work_detail(work_id: str):
@@ -135,9 +135,13 @@ def create_app(service: Optional[Service] = None, sync_seconds: int = 0) -> Fast
         return a.model_dump(mode="json")
 
     @app.get("/api/tasks")
-    def tasks(state: Optional[str] = "open"):
+    def tasks(state: Optional[str] = "open", org: Optional[str] = None):
         return [dict(t.model_dump(mode="json"), age_days=t.age_days, quiet_days=t.quiet_days)
-                for t in svc.tasks(None if state == "all" else state)]
+                for t in svc.tasks(None if state == "all" else state, org=org or None)]
+
+    @app.get("/api/orgs")
+    def orgs():
+        return svc.org_summary()
 
     @app.get("/api/sources")
     def sources():

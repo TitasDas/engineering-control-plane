@@ -55,6 +55,7 @@ class WorkItem(Stamped):
     goal: str = ""
     family: Family = Family.build
     status: WorkStatus = WorkStatus.inbox
+    org: str = "unassigned"      # which organisation this work belongs to
     priority: str = "normal"     # low | normal | high
     owner: str = "me"
     summary: str = ""

@@ -38,6 +38,7 @@ class Task(Stamped):
     ref: str                       # stable id inside that source; (source, ref) is the identity
     text: str
     kind: TaskKind = TaskKind.next_action
+    org: str = "unassigned"        # which organisation this belongs to, decided by the org rules
     project: str = ""              # repo, channel, board, journal heading
     url: str = ""
     state: TaskState = TaskState.open
@@ -66,6 +67,7 @@ class TaskCandidate(BaseModel):
     kind: TaskKind = TaskKind.next_action
     project: str = ""
     url: str = ""
+    origin: str = ""                       # the source's own sub-bucket, e.g. loops' advance/hobby/todo
     first_seen: Optional[date] = None      # when the source knows better than we do
     correlate: list[tuple[str, str]] = Field(default_factory=list)  # (provider, ref) pairs to match a WORK item on
 

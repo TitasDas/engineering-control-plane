@@ -8,6 +8,27 @@ user = "me"
 kind = "sqlite"
 path = "~/.local/share/ecp/ecp.sqlite"
 
+# How work is split between organisations. A task's org is decided by these rules, never by its
+# wording. The GitHub rule is the one `worksplit` already uses on this machine: a repo in the
+# client's org is client work, anything else is your own.
+[orgs.example-client]
+name = "Example Client"
+kind = "client"
+github_owners = ["Example-Client"]
+notes_sources = ["advance"]        # the advance notes are client work by definition
+jira_projects = ["PROJ", "BUG"]
+
+[orgs.implant-intelligence]
+name = "Implant Intelligence"
+kind = "own"
+notes_sources = ["hobby"]          # the hobby journal is my own products
+default = true                     # anything no other org claims lands here
+
+[orgs.personal]
+name = "Personal"
+kind = "personal"
+notes_sources = ["todo"]           # the to-do list is errands, not a product
+
 # Where the task list comes from. Enabled sources are pulled by `ecp sync` and by the app on a timer.
 [sources.notes]
 enabled = true          # what `loops` derives from the journals and the to-do list

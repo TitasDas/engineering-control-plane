@@ -52,7 +52,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS work_items (
   id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, status TEXT NOT NULL, family TEXT NOT NULL,
-  title TEXT NOT NULL, updated_at TEXT NOT NULL, doc TEXT NOT NULL);
+  title TEXT NOT NULL, org TEXT NOT NULL DEFAULT 'unassigned', updated_at TEXT NOT NULL, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sources (
   id TEXT PRIMARY KEY, work_id TEXT NOT NULL, provider TEXT NOT NULL, ref TEXT NOT NULL, doc TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_sources_ref ON sources(provider, ref);
@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, work_id TEXT NOT NULL, 
 CREATE TABLE IF NOT EXISTS approvals (id TEXT PRIMARY KEY, work_id TEXT NOT NULL, state TEXT NOT NULL, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY, source TEXT NOT NULL, ref TEXT NOT NULL, state TEXT NOT NULL,
-  work_id TEXT, last_seen TEXT NOT NULL, doc TEXT NOT NULL);
+  work_id TEXT, org TEXT NOT NULL DEFAULT 'unassigned', last_seen TEXT NOT NULL, doc TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_tasks_identity ON tasks(source, ref);
 CREATE TABLE IF NOT EXISTS audit_log (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,
@@ -103,6 +103,11 @@ class SQLiteRepository:
         self._migrate()
 
     def _migrate(self) -> None:
+        # a store written before orgs existed has the rows but not the column
+        for table in ("tasks", "work_items"):
+            cols = {r["name"] for r in self.con.execute(f"PRAGMA table_info({table})")}
+            if "org" not in cols:
+                self.con.execute(f"ALTER TABLE {table} ADD COLUMN org TEXT NOT NULL DEFAULT 'unassigned'")
         row = self.con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
         if row is None:
             self.con.execute("INSERT INTO meta(key,value) VALUES('schema_version',?)", (str(SCHEMA_VERSION),))
@@ -118,8 +123,8 @@ class SQLiteRepository:
 
     def add_work(self, item: WorkItem) -> WorkItem:
         self.con.execute(
-            "INSERT INTO work_items(id,workspace_id,status,family,title,updated_at,doc) VALUES(?,?,?,?,?,?,?)",
-            (item.id, item.workspace_id, item.status.value, item.family.value, item.title,
+            "INSERT INTO work_items(id,workspace_id,status,family,title,org,updated_at,doc) VALUES(?,?,?,?,?,?,?,?)",
+            (item.id, item.workspace_id, item.status.value, item.family.value, item.title, item.org,
              item.updated_at.isoformat(), _dump(item)))
         self.audit(self.user, "work.create", item.id, item.title)
         return item
@@ -131,16 +136,21 @@ class SQLiteRepository:
     def update_work(self, item: WorkItem) -> WorkItem:
         item.updated_at = datetime.now(item.updated_at.tzinfo)
         self.con.execute(
-            "UPDATE work_items SET status=?,family=?,title=?,updated_at=?,doc=? WHERE id=?",
-            (item.status.value, item.family.value, item.title, item.updated_at.isoformat(), _dump(item), item.id))
+            "UPDATE work_items SET status=?,family=?,title=?,org=?,updated_at=?,doc=? WHERE id=?",
+            (item.status.value, item.family.value, item.title, item.org, item.updated_at.isoformat(),
+             _dump(item), item.id))
         self.audit(self.user, "work.update", item.id, item.status.value)
         return item
 
-    def list_work(self, status: Optional[str] = None) -> list[WorkItem]:
+    def list_work(self, status: Optional[str] = None, org: Optional[str] = None) -> list[WorkItem]:
+        sql, params, where = "SELECT doc FROM work_items", [], []
         if status:
-            rows = self.con.execute("SELECT doc FROM work_items WHERE status=? ORDER BY updated_at DESC", (status,))
-        else:
-            rows = self.con.execute("SELECT doc FROM work_items ORDER BY updated_at DESC")
+            where.append("status=?"); params.append(status)
+        if org:
+            where.append("org=?"); params.append(org)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        rows = self.con.execute(sql + " ORDER BY updated_at DESC", tuple(params))
         return [_load(WorkItem, r["doc"]) for r in rows]
 
     def search_work(self, text: str) -> list[WorkItem]:
@@ -275,7 +285,7 @@ class SQLiteRepository:
         return self._for("approvals", Approval, work_id)
 
     # ---- tasks ----
-    def upsert_task(self, c: TaskCandidate) -> Task:
+    def upsert_task(self, c: TaskCandidate, org: str = "unassigned") -> Task:
         """One row per (source, ref). Seeing it again extends it; it never resets the age."""
         from datetime import date as _date
         today = _date.today()
@@ -288,35 +298,38 @@ class SQLiteRepository:
             t.text = c.text or t.text          # sources reword; keep the latest wording
             t.url = c.url or t.url
             t.project = c.project or t.project
+            t.org = org or t.org
             if t.state == TaskState.quiet:      # restated after going quiet means it is open again
                 t.state = TaskState.open
-            self.con.execute("UPDATE tasks SET state=?, work_id=?, last_seen=?, doc=? WHERE id=?",
-                             (t.state.value, t.work_id, t.last_seen.isoformat(), _dump(t), t.id))
+            self._save_task(t)
             return t
         t = Task(source=c.source, ref=c.ref, text=c.text, kind=c.kind, project=c.project, url=c.url,
-                 first_seen=c.first_seen or today, last_seen=today,
+                 org=org, first_seen=c.first_seen or today, last_seen=today,
                  workspace_id=self.workspace_id, created_by=self.user)
-        self.con.execute("INSERT INTO tasks(id,source,ref,state,work_id,last_seen,doc) VALUES(?,?,?,?,?,?,?)",
-                         (t.id, t.source, t.ref, t.state.value, t.work_id, t.last_seen.isoformat(), _dump(t)))
+        self.con.execute("INSERT INTO tasks(id,source,ref,state,work_id,org,last_seen,doc) VALUES(?,?,?,?,?,?,?,?)",
+                         (t.id, t.source, t.ref, t.state.value, t.work_id, t.org, t.last_seen.isoformat(), _dump(t)))
         self.audit(self.user, "task.new", f"{t.source}:{t.ref}", t.text[:80])
         return t
 
     def _save_task(self, t: Task) -> Task:
-        self.con.execute("UPDATE tasks SET state=?, work_id=?, last_seen=?, doc=? WHERE id=?",
-                         (t.state.value, t.work_id, t.last_seen.isoformat(), _dump(t), t.id))
+        self.con.execute("UPDATE tasks SET state=?, work_id=?, org=?, last_seen=?, doc=? WHERE id=?",
+                         (t.state.value, t.work_id, t.org, t.last_seen.isoformat(), _dump(t), t.id))
         return t
 
     def get_task(self, task_id: str) -> Optional[Task]:
         row = self.con.execute("SELECT doc FROM tasks WHERE id=?", (task_id,)).fetchone()
         return _load(Task, row["doc"]) if row else None
 
-    def list_tasks(self, state: Optional[str] = None, source: Optional[str] = None) -> list[Task]:
+    def list_tasks(self, state: Optional[str] = None, source: Optional[str] = None,
+                   org: Optional[str] = None) -> list[Task]:
         sql, params = "SELECT doc FROM tasks", []
         where = []
         if state:
             where.append("state=?"); params.append(state)
         if source:
             where.append("source=?"); params.append(source)
+        if org:
+            where.append("org=?"); params.append(org)
         if where:
             sql += " WHERE " + " AND ".join(where)
         return [_load(Task, r["doc"]) for r in self.con.execute(sql, tuple(params))]
