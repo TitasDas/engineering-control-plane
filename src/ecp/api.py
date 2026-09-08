@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from ecp.domain import PROFILES
+from ecp.learning import UnknownCourse
 from ecp.logging import log
 from ecp.service import Service
 
@@ -30,6 +31,11 @@ class ApprovalBody(BaseModel):
 class TaskCloseBody(BaseModel):
     note: str = ""
     drop: bool = False
+
+
+class LearningBody(BaseModel):
+    item: str                        # slides | reading | recap | assignment | writeup | notes
+    done: bool
 
 
 class MoveBody(BaseModel):
@@ -178,6 +184,19 @@ def create_app(service: Optional[Service] = None, sync_seconds: int = 0) -> Fast
         except KeyError as e:
             raise HTTPException(404, str(e))
         return t.model_dump(mode="json")
+
+    @app.get("/api/learning")
+    def learning():
+        return [c.as_dict() for c in svc.learning.courses()]
+
+    @app.post("/api/learning/{course_id}/weeks/{week_n}")
+    def learning_tick(course_id: str, week_n: int, body: LearningBody):
+        try:
+            return svc.learning.set_item(course_id, week_n, body.item, body.done).as_dict()
+        except UnknownCourse as e:
+            raise HTTPException(404, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
 
     @app.get("/api/profiles")
     def profiles():

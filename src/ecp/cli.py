@@ -302,6 +302,36 @@ def close_task(task_id: str, note: str = typer.Option("", "--note"),
 
 
 @app.command()
+def learning(as_json: bool = typer.Option(False, "--json")):
+    """Courses I am working through, read from their own folders."""
+    cs = [c.as_dict() for c in svc().learning.courses()]
+    lines = []
+    for c in cs:
+        if c["error"]:
+            lines.append(f"{c['title']}: {c['error']}"); continue
+        nx = c["next"]
+        lines.append(f"{c['title']}  {c['weeks_closed']}/{c['weeks_total']} weeks closed, "
+                     f"{c['items_done']}/{c['items_total']} items")
+        lines.append(f"  next: {nx['label']}, week {nx['n']} {nx['name']}" if nx else "  next: nothing left")
+        for w in c["weeks"]:
+            ticks = " ".join(("x" if i["done"] else "-") + i["label"][:4].lower() for i in w["items"])
+            lines.append(f"  {w['n']:>2}  {w['name'][:44]:<44} {w['done']}/{w['total']}  {ticks}")
+    out(cs, as_json, "\n".join(lines) or "no courses configured under [learning]")
+
+
+@app.command("learning-tick")
+def learning_tick(course: str, week: int, item: str,
+                  undo: bool = typer.Option(False, "--undo", help="untick it instead")):
+    """Tick one item off a course week: slides, reading, recap, assignment, writeup or notes."""
+    try:
+        c = svc().learning.set_item(course, week, item, not undo)
+    except (KeyError, ValueError) as e:
+        raise typer.BadParameter(str(e))
+    w = next(w for w in c.weeks if w.n == week)
+    typer.echo(f"week {week}: " + "  ".join(f"[{'x' if v else ' '}] {k}" for k, v in w.items.items()))
+
+
+@app.command()
 def audit(n: int = typer.Option(20, "--n")):
     """The last n audit entries."""
     for row in svc().repo.audit_tail(n):  # type: ignore[attr-defined]

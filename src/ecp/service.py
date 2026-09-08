@@ -11,6 +11,7 @@ from ecp.domain import (
     Requirement, RequirementStatus, Source, Task, TaskCandidate, TaskLink, TaskRelation, TaskState, WorkItem,
     WorkStatus,
 )
+from ecp.learning import Learning
 from ecp.orgs import Orgs
 from ecp.sources import SourceStatus, build_sources
 from ecp.logging import bind, log
@@ -24,6 +25,7 @@ class Service:
         self.config = config or Config({})
         self.policy = policy or Policy(self.config.policy_table)
         self.orgs = Orgs(self.config)
+        self.learning = Learning(self.config)
 
     @classmethod
     def open(cls, config_path: str | None = None, db_path: str | None = None) -> "Service":

@@ -3,7 +3,7 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "
 const api = (u, o) => fetch(u, o).then(r => r.ok ? r.json() : r.json().then(e => Promise.reject(e)));
 const post = (u, b) => api(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
 
-const TABS = [["today", "Today"], ["tasks", "Tasks"], ["inbox", "Inbox"], ["work", "Work"], ["board", "Board"]];
+const TABS = [["today", "Today"], ["tasks", "Tasks"], ["inbox", "Inbox"], ["work", "Work"], ["board", "Board"], ["learning", "Learning"]];
 let tab = location.hash.slice(1) || "today";
 let picked = null, state = {};
 // The org is the frame everything else is read through: it survives a reload, and it can be linked
@@ -47,10 +47,11 @@ const q = extra => {
 };
 
 async function load() {
-  const [today, inbox, work, tasks, sources, board] = await Promise.all([
+  const [today, inbox, work, tasks, sources, board, learning] = await Promise.all([
     api(`/api/today${q()}`), api("/api/inbox"), api(`/api/work${q()}`),
-    api(`/api/tasks${q({ state: taskFilter.state })}`), api("/api/sources"), api(`/api/board${q()}`)]);
-  state = { today, inbox, work, tasks, sources, board };
+    api(`/api/tasks${q({ state: taskFilter.state })}`), api("/api/sources"), api(`/api/board${q()}`),
+    api("/api/learning").catch(() => [])]);
+  state = { today, inbox, work, tasks, sources, board, learning };
 }
 
 function orgbar() {
@@ -325,6 +326,61 @@ function wireBoard() {
   });
 }
 
+
+// ---------- Learning ----------
+// Courses live in their own repos and this reads them. Ticking an item writes to the course's own
+// progress file, so the repo, the Obsidian note and this tab never disagree. Learning is not client
+// work, so the org switcher does not filter it: a course shows its org as a label and nothing more.
+function weekRow(c, w) {
+  const links = [
+    ...w.slides.map(s => `<a href="${esc(s.url)}" target="_blank" rel="noopener">slides ${esc(s.label)}</a>`),
+    w.recap ? `<a href="${esc(w.recap.url)}" target="_blank" rel="noopener">recap ${w.recap.minutes}m</a>` : "",
+    w.assignment ? `<a href="${esc(w.assignment.href)}" target="_blank" rel="noopener">assignment</a>` : "",
+    w.reading_count ? `${w.reading_count} readings` : "",
+  ].filter(Boolean).join(" · ");
+  const ticks = w.items.map(i =>
+    `<button class="btn small ${i.done ? "on" : ""}" data-tick="${c.id}|${w.n}|${i.key}" data-val="${i.done ? "0" : "1"}"
+      title="${i.done ? "Untick" : "Tick"} ${esc(i.label)}">${i.done ? "✓ " : ""}${esc(i.label)}</button>`).join(" ");
+  return `<div class="row task">
+    <span class="age ${w.done === w.total ? "done" : ""}">${w.done}/${w.total}</span>
+    <span>${esc(w.name)}${w.done_on ? ` <span class="pill done">closed ${esc(w.done_on)}</span>` : ""}
+      <span class="sub2">week ${w.n}${w.hours ? ` · about ${w.hours}h` : ""}${links ? ` · ${links}` : ""}</span>
+      ${w.goal ? `<span class="sub2">${esc(w.goal)}</span>` : ""}
+      <span class="sub2" style="margin-top:6px">${ticks}</span></span>
+    <span></span></div>`;
+}
+
+function courseHtml(c) {
+  if (c.error) return `<div class="pane" style="margin-bottom:16px"><h3>${esc(c.title)}</h3>
+    <div class="body"><p class="note">${esc(c.error)}</p></div></div>`;
+  const pct = c.items_total ? Math.round(100 * c.items_done / c.items_total) : 0;
+  const nx = c.next;
+  return `<div class="pane" style="margin-bottom:16px">
+    <h3>${esc(c.title)}${c.org ? ` · <span class="pill">${esc(orgName(c.org))}</span>` : ""}
+      <span style="margin-left:auto;text-transform:none;letter-spacing:0">${c.weeks_closed}/${c.weeks_total} weeks closed · ${c.items_done}/${c.items_total} items · ${pct}%</span></h3>
+    <div class="body" style="padding-bottom:0">
+      <div class="kv">
+        ${nx ? `<span class="k">next up</span><span>${esc(nx.label)}, week ${nx.n}: ${esc(nx.name)}</span>` : `<span class="k">next up</span><span>Nothing left to tick. Pick a final project.</span>`}
+        <span class="k">work in</span><span class="mono">${esc(c.root)}</span>
+        ${c.note ? `<span class="k">written up in</span><span class="mono">${esc(c.note)}</span>` : ""}
+        ${c.site ? `<span class="k">course</span><span><a href="${esc(c.site)}" target="_blank" rel="noopener">${esc(c.site)}</a></span>` : ""}
+      </div>
+    </div>
+    ${c.weeks.map(w => weekRow(c, w)).join("")}</div>`;
+}
+
+function viewLearning() {
+  const cs = state.learning || [];
+  if (!cs.length) return `<div class="hdr"><h2>Learning</h2><span class="sub">What I am working through</span></div>
+    <div class="empty">No courses yet. Add one to <span class="mono">~/.config/ecp/config.toml</span>:<br><br>
+    <span class="mono">[[learning.courses]]<br>path = "~/work/cs146s-modern-software-dev"</span><br><br>
+    The folder needs <span class="mono">data/syllabus.json</span> and <span class="mono">data/progress.json</span> in it.</div>`;
+  const items = cs.reduce((n, c) => n + c.items_done, 0), total = cs.reduce((n, c) => n + c.items_total, 0);
+  return `<div class="hdr"><h2>Learning</h2><span class="sub">${cs.length} course${cs.length === 1 ? "" : "s"} · ${items} of ${total} items done</span></div>
+    ${cs.map(courseHtml).join("")}
+    <p class="note">Ticking here writes to the course's own progress file and re-renders its checklist and notes. Nothing is stored in the ECP database.</p>`;
+}
+
 // ---------- render ----------
 async function render() {
   await load(); nav(); orgbar();
@@ -337,6 +393,7 @@ async function render() {
   else if (tab === "tasks") v.innerHTML = viewTasks();
   else if (tab === "inbox") v.innerHTML = viewInbox();
   else if (tab === "work") { v.innerHTML = viewWork(); if (picked && picked.startsWith("WORK-")) await renderWorkDetail(picked); }
+  else if (tab === "learning") v.innerHTML = viewLearning();
   else { v.innerHTML = viewBoard(); wireBoard(); }
   wire();
 }
@@ -368,6 +425,15 @@ function wire() {
   document.querySelectorAll("[data-reopen]").forEach(el => el.onclick = async () => {
     await post(`/api/board/move`, { task_id: el.dataset.reopen, column: "todo", order: [] });
     toast("Back on the board, in To do."); render();
+  });
+  document.querySelectorAll("[data-tick]").forEach(el => el.onclick = async () => {
+    const [course, week, item] = el.dataset.tick.split("|");
+    const done = el.dataset.val === "1";
+    try {
+      await post(`/api/learning/${encodeURIComponent(course)}/weeks/${week}`, { item, done });
+      toast(done ? `${item} ticked for week ${week}.` : `${item} unticked for week ${week}.`);
+    } catch (e) { toast(e?.detail || "Could not save that. Nothing changed."); }
+    render();
   });
   document.querySelectorAll("button[data-done]").forEach(el => el.onclick = async () => {
     await post(`/api/tasks/${el.dataset.done}/close`, { drop: false }); toast("Closed."); render();

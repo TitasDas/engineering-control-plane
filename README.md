@@ -19,9 +19,18 @@ cd ~/work/engineering-control-plane
 ```
 
 That syncs dependencies, creates the config and store, puts `ecp` and `ecp-launch` on your
-path, and adds an application-menu entry with its icon so you can pin it to a panel or dock.
-Run it again after a pull; it is idempotent. `./install.sh --uninstall` removes the launcher,
-the entry and the icons and leaves your data alone.
+path, and adds an application-menu entry with its icon. Run it again after a pull; it is
+idempotent. `./install.sh --uninstall` removes the launcher, the entry and the icons and
+leaves your data alone.
+
+On Cinnamon, `./install.sh --pin` also puts it on the panel, next to whichever app you name:
+
+```bash
+./install.sh --pin code.desktop     # sits just after VS Code
+```
+
+It backs up the panel config into `~/.local/state/ecp/` before touching it. On any other
+desktop, pin it by hand from the application menu.
 
 To skip the desktop side entirely: `uv sync --extra dev && uv run ecp init`.
 
@@ -79,6 +88,30 @@ never *done*. Only three things close a task: you close it, the source closes it
 resolved ticket), or the report it belongs to is verified. Nothing here concludes that a commitment
 was met.
 
+## What you are learning
+
+The Learning tab tracks courses you are working through, and it stores none of it. A course already
+has a folder with the work in it, so point the ECP at that folder and it reads what is there.
+
+```toml
+[[learning.courses]]
+path = "~/work/cs146s-modern-software-dev"
+render = "bin/cs146s render"     # optional, run after a tick so the repo's own files stay in step
+note = "~/Documents/Obsidian Vault/Learning/CS146S - The Modern Software Developer.md"
+org = "personal"                 # a label only: the org switcher does not filter this tab
+```
+
+The folder needs `data/syllabus.json` and `data/progress.json`; `data/plan.json` is optional and
+adds the goal and hours per week. Ticking an item writes to that folder's progress file and runs
+`render`, so the repo, the tab and any note generated from them agree. Nothing is discovered by
+scanning the disk: the app reads and writes only inside folders you listed here.
+
+```bash
+ecp learning                                   # every course, week by week
+ecp learning-tick cs146s-modern-software-dev 1 slides
+ecp learning-tick cs146s-modern-software-dev 1 slides --undo
+```
+
 ## First five minutes
 
 ```bash
@@ -127,7 +160,7 @@ src/ecp/runners     runner protocol with a vendor per runner, and a fake
 src/ecp/policy      read / prepare / publish per connector and action
 src/ecp/cli.py      the ecp command
 src/ecp/api.py      local HTTP API, serves the web app on 127.0.0.1
-src/ecp/web         the app: Today, Inbox, Work, Board
+src/ecp/web         the app: Today, Tasks, Inbox, Work, Board, Learning
 src/ecp/mcp_server.py
 bin/ ecp-launch     start-if-needed launcher used by the menu entry
 desktop/            .desktop entry, icon source and rendered PNG sizes
