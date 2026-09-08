@@ -7,8 +7,9 @@ from typing import Optional
 from ecp.config import Config
 from ecp.context import build_context, render_context
 from ecp.domain import (
-    Approval, ApprovalState, Assumption, Decision, Family, MessageMode, OpenQuestion, Report, Requirement,
-    RequirementStatus, Source, Task, TaskCandidate, TaskLink, TaskRelation, TaskState, WorkItem, WorkStatus,
+    Approval, ApprovalState, Assumption, BoardColumn, Decision, Family, MessageMode, OpenQuestion, Report,
+    Requirement, RequirementStatus, Source, Task, TaskCandidate, TaskLink, TaskRelation, TaskState, WorkItem,
+    WorkStatus,
 )
 from ecp.orgs import Orgs
 from ecp.sources import SourceStatus, build_sources
@@ -241,7 +242,55 @@ class Service:
 
     def tasks(self, state: str | None = "open", org: str | None = None) -> list[Task]:
         items = self.repo.list_tasks(state, org=org)
-        return sorted(items, key=lambda t: (-t.age_days, t.source, t.ref))
+        return sorted(items, key=lambda t: (t.sort_key, t.source, t.ref))
+
+    # ---- the board ----
+    def board(self, org: str | None = None, done_limit: int = 25) -> dict:
+        """Three columns of real tasks. To do and In progress hold what is open; Done holds what I have
+        closed, most recent first, capped because it only exists to show what just left the board."""
+        open_tasks = self.repo.list_tasks("open", org=org)
+        done_tasks = sorted(self.repo.list_tasks("done", org=org),
+                            key=lambda t: t.closed_at or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+        cols = {c.value: [] for c in BoardColumn}
+        for t in open_tasks:
+            cols[t.column.value if t.column != BoardColumn.done else BoardColumn.todo.value].append(t)
+        for name in (BoardColumn.todo.value, BoardColumn.doing.value):
+            cols[name].sort(key=lambda t: t.sort_key)
+        cols[BoardColumn.done.value] = done_tasks[:done_limit]
+        return {"columns": {k: [dict(t.model_dump(mode="json"), age_days=t.age_days) for t in v]
+                            for k, v in cols.items()},
+                "done_total": len(done_tasks), "org": org}
+
+    def move_task(self, task_id: str, column: str, order: list[str] | None = None) -> Task:
+        """Move one task, and record the order of the column it landed in.
+
+        Dropping a task in Done is me closing it, which is one of the three ways a task may close.
+        Dragging it back out reopens it, because I am the one who decided either way."""
+        try:
+            col = BoardColumn(column)
+        except ValueError:
+            raise ValueError(f"column must be one of {', '.join(c.value for c in BoardColumn)}")
+        t = self.repo.get_task(task_id)
+        if t is None:
+            raise KeyError(f"task {task_id} does not exist")
+        if col == BoardColumn.done:
+            t = self.repo.close_task(task_id, by="me", state="done")  # type: ignore[assignment]
+        else:
+            if t.state in (TaskState.done, TaskState.dropped):
+                t.state = TaskState.open
+                t.closed_at = None
+                t.closed_by = ""
+                self.repo.audit(self.config.user, "task.reopen", f"{t.source}:{t.ref}", col.value)
+            t.column = col
+            self.repo._save_task(t)  # type: ignore[attr-defined]
+        if order:
+            for i, tid in enumerate(order):
+                item = self.repo.get_task(tid)
+                if item is not None and item.column == col:
+                    item.position = float(i)
+                    self.repo._save_task(item)  # type: ignore[attr-defined]
+        log("task.moved", task_id=task_id, column=col.value, reordered=len(order or []))
+        return self.repo.get_task(task_id)  # type: ignore[return-value]
 
     def org_summary(self) -> list[dict]:
         """Every org with what is open in it, so the switcher can be read before it is clicked."""
@@ -290,6 +339,7 @@ class Service:
                      {WorkStatus.implementing, WorkStatus.ready, WorkStatus.triaging, WorkStatus.inbox}]
         tasks = self.tasks("open", org=org)
         quiet = self.repo.list_tasks("quiet", org=org)
+        doing = [t for t in tasks if t.column == BoardColumn.doing]
         return {
             "reports_waiting": [r.model_dump(mode="json") for r in reps],
             "disputed": sum(1 for r in reps if r.disputed),
@@ -302,6 +352,8 @@ class Service:
             "last_sync": self.repo.last_action_at("sync"),  # type: ignore[attr-defined]
             "org": org,
             "orgs": self.org_summary(),
-            "task_counts": {"open": len(tasks), "quiet": len(quiet), "stale": sum(1 for t in tasks if t.age_days >= 21),
+            "doing": [dict(t.model_dump(mode="json"), age_days=t.age_days) for t in doing],
+            "task_counts": {"open": len(tasks), "quiet": len(quiet), "doing": len(doing),
+                            "stale": sum(1 for t in tasks if t.age_days >= 21),
                             "by_source": {s: sum(1 for t in tasks if t.source == s) for s in sorted({t.source for t in tasks})}},
         }

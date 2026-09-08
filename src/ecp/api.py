@@ -32,6 +32,12 @@ class TaskCloseBody(BaseModel):
     drop: bool = False
 
 
+class MoveBody(BaseModel):
+    task_id: str
+    column: str                      # todo | doing | done
+    order: list[str] = []            # the ids of that column, in the order they should sit
+
+
 def create_app(service: Optional[Service] = None, sync_seconds: int = 0) -> FastAPI:
     app = FastAPI(title="Engineering Control Plane", docs_url="/api/docs")
     svc = service or Service.open()
@@ -138,6 +144,20 @@ def create_app(service: Optional[Service] = None, sync_seconds: int = 0) -> Fast
     def tasks(state: Optional[str] = "open", org: Optional[str] = None):
         return [dict(t.model_dump(mode="json"), age_days=t.age_days, quiet_days=t.quiet_days)
                 for t in svc.tasks(None if state == "all" else state, org=org or None)]
+
+    @app.get("/api/board")
+    def board(org: Optional[str] = None):
+        return svc.board(org or None)
+
+    @app.post("/api/board/move")
+    def move(body: MoveBody):
+        try:
+            t = svc.move_task(body.task_id, body.column, body.order)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return dict(t.model_dump(mode="json"), age_days=t.age_days)
 
     @app.get("/api/orgs")
     def orgs():

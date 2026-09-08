@@ -97,3 +97,15 @@ def test_today_narrows_to_one_org(svc, use_sources):
     svc.sync()
     assert svc.today("example-client")["task_counts"]["open"] == 1
     assert svc.today()["task_counts"]["open"] == 2
+
+
+def test_board_columns_hold_real_tasks(svc, use_sources):
+    use_sources(FakeSource(items=[
+        TaskCandidate(source="github", ref="Example-Client/a#1", text="review a",
+                      project="Example-Client/a"),
+        TaskCandidate(source="github", ref="TitasDas/b#2", text="mine", project="TitasDas/b")]))
+    svc.sync()
+    b = svc.board()
+    assert len(b["columns"]["todo"]) == 2, "everything starts in to do"
+    assert b["columns"]["doing"] == [] and b["columns"]["done"] == []
+    assert len(svc.board(org="example-client")["columns"]["todo"]) == 1

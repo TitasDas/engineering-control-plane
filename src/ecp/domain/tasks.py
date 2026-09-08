@@ -23,6 +23,14 @@ class TaskState(str, Enum):
     dropped = "dropped"    # not an action after all
 
 
+class BoardColumn(str, Enum):
+    """Where a task sits on the board. Independent of state: a task can be in progress and still open,
+    and moving one to done is me closing it, which is the only way a task closes by hand."""
+    todo = "todo"
+    doing = "doing"
+    done = "done"
+
+
 class TaskKind(str, Enum):
     review = "review"          # someone is waiting on my review
     ticket = "ticket"          # assigned to me in the tracker
@@ -42,6 +50,8 @@ class Task(Stamped):
     project: str = ""              # repo, channel, board, journal heading
     url: str = ""
     state: TaskState = TaskState.open
+    column: BoardColumn = BoardColumn.todo
+    position: Optional[float] = None      # set once I put this column in an order; None means unordered
     first_seen: date
     last_seen: date
     times_seen: int = 1
@@ -49,6 +59,11 @@ class Task(Stamped):
     closed_at: Optional[datetime] = None
     closed_by: str = ""            # me | source | report
     note: str = ""
+
+    @property
+    def sort_key(self) -> tuple:
+        """Ordered by hand where I have said so, oldest first everywhere else."""
+        return (0, self.position) if self.position is not None else (1, -self.age_days)
 
     @property
     def age_days(self) -> int:

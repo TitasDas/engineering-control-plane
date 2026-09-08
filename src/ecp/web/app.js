@@ -32,6 +32,7 @@ function nav() {
   $("#nav").innerHTML = TABS.map(([k, label]) => {
     const n = k === "inbox" ? (state.inbox || []).length
       : k === "tasks" ? (state.tasks || []).length
+        : k === "board" ? (state.today?.task_counts?.doing || 0)
         : k === "today" ? (state.today?.reports_waiting || []).length + (state.today?.approvals_waiting || []).length : 0;
     return `<button data-tab="${k}" class="${k === tab ? "on" : ""}">${label}${n ? `<span class="n">${n}</span>` : ""}</button>`;
   }).join("");
@@ -46,10 +47,10 @@ const q = extra => {
 };
 
 async function load() {
-  const [today, inbox, work, tasks, sources] = await Promise.all([
+  const [today, inbox, work, tasks, sources, board] = await Promise.all([
     api(`/api/today${q()}`), api("/api/inbox"), api(`/api/work${q()}`),
-    api(`/api/tasks${q({ state: "open" })}`), api("/api/sources")]);
-  state = { today, inbox, work, tasks, sources };
+    api(`/api/tasks${q({ state: taskFilter.state })}`), api("/api/sources"), api(`/api/board${q()}`)]);
+  state = { today, inbox, work, tasks, sources, board };
 }
 
 function orgbar() {
@@ -85,7 +86,9 @@ function taskRow(t, showProject = true) {
     <span class="age ${ageClass(t.age_days)}">${t.age_days}d</span>
     <span>${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.text)}</a>` : esc(t.text)}
       <span class="sub2">${org ? "" : `${esc(orgName(t.org))} · `}${esc(SOURCE_LABEL[t.source] || t.source)}${showProject && t.project ? ` · ${esc(t.project)}` : ""}${t.work_id ? ` · <span class="pill done">${esc(t.work_id)}</span>` : ""}</span></span>
-    <span class="rowacts"><button class="btn small" data-done="${t.id}" title="Close it">Done</button><button class="btn small" data-drop="${t.id}" title="Not an action after all">Drop</button></span>
+    <span class="rowacts">${t.state === "open"
+      ? `<button class="btn small" data-done="${t.id}" title="Close it">Done</button><button class="btn small" data-drop="${t.id}" title="Not an action after all">Drop</button>`
+      : `<button class="btn small" data-reopen="${t.id}" title="Put it back on the board">Bring back</button>`}</span>
   </div>`;
 }
 
@@ -130,14 +133,18 @@ function viewToday() {
 
 // ---------- Tasks ----------
 let taskFilter = { state: "open", source: "" };
+const STATES = [["open", "Open"], ["quiet", "Gone quiet"], ["done", "Done"], ["dropped", "Dropped"]];
 function viewTasks() {
   const all = state.tasks || [];
   const items = taskFilter.source ? all.filter(t => t.source === taskFilter.source) : all;
+  const closed = taskFilter.state !== "open";
   const bySource = {};
   all.forEach(t => bySource[t.source] = (bySource[t.source] || 0) + 1);
-  return `<div class="hdr"><h2>Tasks</h2><span class="sub">Everything I owe, oldest first. Derived from the sources; nothing here is closed by guesswork.</span></div>
+  return `<div class="hdr"><h2>Tasks</h2><span class="sub">${closed ? "Closed, quiet or dropped. Bring any of them back." : "Everything I owe, oldest first. Derived from the sources; nothing here is closed by guesswork."}</span></div>
   ${sourceStrip()}
   <div class="filters">
+    ${STATES.map(([k, label]) => `<button class="btn small ${taskFilter.state === k ? "on" : ""}" data-state="${k}">${label}</button>`).join("")}
+    <span style="width:14px"></span>
     <button class="btn small ${taskFilter.source ? "" : "on"}" data-src="">All ${all.length}</button>
     ${Object.entries(bySource).map(([k, n]) => `<button class="btn small ${taskFilter.source === k ? "on" : ""}" data-src="${k}">${esc(k)} ${n}</button>`).join("")}
     <span class="note" style="margin-left:auto">A task goes quiet when its source stops mentioning it. It is never marked done for you.</span>
@@ -244,26 +251,78 @@ async function renderWorkDetail(id) {
 }
 
 // ---------- Board ----------
-const BOARD = [
-  ["Done", [["ECP-0", "Reconnaissance and plan", "Product", "P0"], ["ECP-1", "Task taxonomy: nine families, seven profiles", "Product", "P0"],
-  ["ECP-2", "Architecture, six figures, verification lever", "Product", "P0"], ["ECP-3", "Report format fixed at seven parts", "Product", "P0"],
-  ["ECP-4", "ADR-001, ADR-002, ADR-003", "Product", "Before P1"], ["ECP-5", "SQLite store, domain records, audit log", "Task records", "P1"],
-  ["ECP-6", "ecp CLI: new, attach, context, report, inbox", "CLI", "P1"], ["ECP-7", "MCP server: work_get_context and the rest", "MCP server", "P1"],
-  ["ECP-8", "Connector and runner protocols with fakes", "Plugins", "P1"], ["ECP-9", "Policy: read, prepare, publish", "Policy", "P1"],
-  ["ECP-10", "Web UI: Today, Inbox, Work, Board", "Web UI", "P1"]]],
-  ["In progress", [["ECP-11", "Wire the Claude Code runner to ecp dispatch", "Dispatch", "P2"]]],
-  ["To do", [["ECP-12", "Verifier run and the cross-vendor lever", "Dispatch", "P2", 1],
-  ["ECP-13", "Real connectors: GitHub via gh, Jira via Atlassian MCP", "Connectors", "P3"],
-  ["ECP-14", "Post an approved payload, record what went out", "Inbox and review", "P3", 1],
-  ["ECP-15", "Tasks layer: notes source wrapping loops, plus Jira and PR reviews", "Tasks", "P4"],
-  ["ECP-16", "Command Center card that opens this UI", "Surfaces", "P5"]]],
-];
+const COLS = [["todo", "To do"], ["doing", "In progress"], ["done", "Done"]];
+let dragId = null;
+
+function card(t) {
+  return `<div class="tick task-card" draggable="true" data-card="${t.id}" data-col="${t.column}">
+    <div class="t">${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.text)}</a>` : esc(t.text)}</div>
+    <div class="meta">
+      <span class="pill ${ageClass(t.age_days)}">${t.age_days}d</span>
+      <span class="pill">${esc(SOURCE_LABEL[t.source] || t.source)}</span>
+      ${t.kind === "review" ? `<span class="pill dec">review</span>` : ""}
+      ${org ? "" : `<span class="pill">${esc(orgName(t.org))}</span>`}
+      ${t.project ? `<span class="proj">${esc(t.project)}</span>` : ""}
+      ${t.work_id ? `<span class="pill done">${esc(t.work_id)}</span>` : ""}
+    </div></div>`;
+}
+
 function viewBoard() {
-  return `<div class="hdr"><h2>Build board</h2><span class="sub">Release 0.1. One ticket per subsystem step, taken from the roadmap.</span></div>
-  <div class="board">${BOARD.map(([name, ts]) => `<div class="col"><h3><span>${name}</span><span>${ts.length}</span></h3>
-    ${ts.map(([id, t, sub, ph, human]) => `<div class="tick"><div class="t">${esc(t)}</div>
-      <div class="meta"><span class="pill">${esc(sub)}</span><span class="pill">${esc(ph)}</span>${human ? `<span class="pill dec">human step</span>` : ""}<span style="margin-left:auto">${esc(id)}</span></div></div>`).join("")}
-  </div>`).join("")}</div>`;
+  const b = state.board || { columns: { todo: [], doing: [], done: [] }, done_total: 0 };
+  return `<div class="hdr"><h2>Board${org ? ` · ${esc(orgName(org))}` : ""}</h2>
+    <span class="sub">Drag a task between columns, or up and down to set the order you will do them in. Dropping one in Done closes it.</span></div>
+  ${sourceStrip()}
+  <div class="board">${COLS.map(([k, label]) => {
+    const items = b.columns[k] || [];
+    const note = k === "todo" ? "in the order I will do them" : k === "doing" ? "started, not finished" : "closed by me, or by the source";
+    return `<div class="col" data-column="${k}">
+      <h3><span>${label} <span class="colnote">${note}</span></span><span>${k === "done" ? b.done_total : items.length}</span></h3>
+      <div class="colbody" data-dropbody="${k}">${items.map(card).join("") || `<div class="empty small">nothing here</div>`}</div>
+    </div>`;
+  }).join("")}</div>`;
+}
+
+function wireBoard() {
+  document.querySelectorAll("[data-card]").forEach(el => {
+    el.addEventListener("dragstart", e => {
+      dragId = el.dataset.card;
+      el.classList.add("dragging");
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", dragId);   // Firefox needs a payload before it will drag
+    });
+    el.addEventListener("dragend", () => { el.classList.remove("dragging"); dragId = null; });
+  });
+
+  const after = (body, y) => {
+    const cards = [...body.querySelectorAll("[data-card]:not(.dragging)")];
+    return cards.find(c => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; }) || null;
+  };
+
+  document.querySelectorAll("[data-dropbody]").forEach(body => {
+    body.addEventListener("dragover", e => {
+      e.preventDefault();
+      body.parentElement.classList.add("over");
+      const dragging = document.querySelector(".dragging");
+      if (!dragging) return;
+      const ref = after(body, e.clientY);
+      body.querySelector(".empty")?.remove();
+      ref ? body.insertBefore(dragging, ref) : body.appendChild(dragging);
+    });
+    body.addEventListener("dragleave", () => body.parentElement.classList.remove("over"));
+    body.addEventListener("drop", async e => {
+      e.preventDefault();
+      body.parentElement.classList.remove("over");
+      const id = dragId || e.dataTransfer.getData("text/plain");
+      if (!id) return;
+      const column = body.dataset.dropbody;
+      const order = [...body.querySelectorAll("[data-card]")].map(c => c.dataset.card);
+      try {
+        await post("/api/board/move", { task_id: id, column, order });
+        if (column === "done") toast("Closed. It leaves the open list.");
+      } catch { toast("Could not move it. Nothing changed."); }
+      render();
+    });
+  });
 }
 
 // ---------- render ----------
@@ -278,7 +337,7 @@ async function render() {
   else if (tab === "tasks") v.innerHTML = viewTasks();
   else if (tab === "inbox") v.innerHTML = viewInbox();
   else if (tab === "work") { v.innerHTML = viewWork(); if (picked && picked.startsWith("WORK-")) await renderWorkDetail(picked); }
-  else v.innerHTML = viewBoard();
+  else { v.innerHTML = viewBoard(); wireBoard(); }
   wire();
 }
 function wire() {
@@ -305,10 +364,15 @@ function wire() {
   });
   document.querySelectorAll("[data-copy]").forEach(el => el.onclick = () => copy($(`#pay-${el.dataset.copy}`).value, "Message"));
   document.querySelectorAll("[data-src]").forEach(el => el.onclick = () => { taskFilter.source = el.dataset.src; render(); });
-  document.querySelectorAll("[data-done]").forEach(el => el.onclick = async () => {
+  document.querySelectorAll("[data-state]").forEach(el => el.onclick = () => { taskFilter.state = el.dataset.state; render(); });
+  document.querySelectorAll("[data-reopen]").forEach(el => el.onclick = async () => {
+    await post(`/api/board/move`, { task_id: el.dataset.reopen, column: "todo", order: [] });
+    toast("Back on the board, in To do."); render();
+  });
+  document.querySelectorAll("button[data-done]").forEach(el => el.onclick = async () => {
     await post(`/api/tasks/${el.dataset.done}/close`, { drop: false }); toast("Closed."); render();
   });
-  document.querySelectorAll("[data-drop]").forEach(el => el.onclick = async () => {
+  document.querySelectorAll("button[data-drop]").forEach(el => el.onclick = async () => {
     await post(`/api/tasks/${el.dataset.drop}/close`, { drop: true }); toast("Dropped, not tracked any more."); render();
   });
   const sync = $("#sync");
@@ -325,7 +389,7 @@ function wire() {
 }
 
 // Keep it live: refresh from the store on a timer, and let the server's own poll pull the sources.
-let timer = setInterval(() => { if (!document.hidden) render(); }, 30000);
+let timer = setInterval(() => { if (!document.hidden && !dragId) render(); }, 30000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) render(); });
 $("#theme").onclick = () => {
   const cur = document.documentElement.getAttribute("data-theme");

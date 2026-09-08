@@ -265,6 +265,35 @@ def tasks(state: str = typer.Option("open", "--state", help="open | quiet | done
         "\n".join(lines) + (f"\n{len(items)} open" if lines else "nothing open"))
 
 
+@app.command()
+def board(org: Optional[str] = typer.Option(None, "--org"), as_json: bool = typer.Option(False, "--json")):
+    """The board: to do, in progress, done."""
+    b = svc().board(org)
+    if as_json:
+        typer.echo(json.dumps(b, indent=2, default=str)); return
+    for name, label in (("todo", "To do"), ("doing", "In progress"), ("done", "Done")):
+        items = b["columns"][name]
+        typer.echo(f"\n{label} ({len(items)})")
+        for t in items:
+            typer.echo(f"  {t['age_days']:>4}d  {t['source']:7} {t['text'][:70]}")
+
+
+@app.command("move-task")
+def move_task(task_id: str, column: str = typer.Argument(..., help="todo | doing | done")):
+    """Move a task between columns. Moving it to done closes it; moving it back reopens it."""
+    try:
+        t = svc().move_task(task_id, column)
+    except (KeyError, ValueError) as e:
+        raise typer.BadParameter(str(e))
+    typer.echo(f"{t.column.value}: {t.text[:70]}")
+
+
+@app.command("reopen-task")
+def reopen_task(task_id: str):
+    """Put a closed or dropped task back on the board, in To do."""
+    t = svc().move_task(task_id, "todo"); typer.echo(f"open again: {t.text[:70]}")
+
+
 @app.command("close-task")
 def close_task(task_id: str, note: str = typer.Option("", "--note"),
                drop: bool = typer.Option(False, "--drop", help="not an action after all")):

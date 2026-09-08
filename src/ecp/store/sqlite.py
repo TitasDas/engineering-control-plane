@@ -12,8 +12,8 @@ from typing import Optional, Type, TypeVar
 from pydantic import BaseModel
 
 from ecp.domain import (
-    AgentRun, Approval, Assumption, Decision, OpenQuestion, Report, Requirement, Source, Task, TaskCandidate,
-    TaskLink, TaskState, WorkItem,
+    AgentRun, Approval, Assumption, Decision, BoardColumn, OpenQuestion, Report, Requirement, Source, Task,
+    TaskCandidate, TaskLink, TaskState, WorkItem,
 )
 
 SCHEMA_VERSION = 1
@@ -67,7 +67,8 @@ CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, work_id TEXT NOT NULL, 
 CREATE TABLE IF NOT EXISTS approvals (id TEXT PRIMARY KEY, work_id TEXT NOT NULL, state TEXT NOT NULL, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY, source TEXT NOT NULL, ref TEXT NOT NULL, state TEXT NOT NULL,
-  work_id TEXT, org TEXT NOT NULL DEFAULT 'unassigned', last_seen TEXT NOT NULL, doc TEXT NOT NULL);
+  work_id TEXT, org TEXT NOT NULL DEFAULT 'unassigned', col TEXT NOT NULL DEFAULT 'todo',
+  last_seen TEXT NOT NULL, doc TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_tasks_identity ON tasks(source, ref);
 CREATE TABLE IF NOT EXISTS audit_log (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,
@@ -108,6 +109,9 @@ class SQLiteRepository:
             cols = {r["name"] for r in self.con.execute(f"PRAGMA table_info({table})")}
             if "org" not in cols:
                 self.con.execute(f"ALTER TABLE {table} ADD COLUMN org TEXT NOT NULL DEFAULT 'unassigned'")
+        cols = {r["name"] for r in self.con.execute("PRAGMA table_info(tasks)")}
+        if "col" not in cols:
+            self.con.execute("ALTER TABLE tasks ADD COLUMN col TEXT NOT NULL DEFAULT 'todo'")
         row = self.con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
         if row is None:
             self.con.execute("INSERT INTO meta(key,value) VALUES('schema_version',?)", (str(SCHEMA_VERSION),))
@@ -301,19 +305,23 @@ class SQLiteRepository:
             t.org = org or t.org
             if t.state == TaskState.quiet:      # restated after going quiet means it is open again
                 t.state = TaskState.open
+                t.column = BoardColumn.todo
             self._save_task(t)
             return t
         t = Task(source=c.source, ref=c.ref, text=c.text, kind=c.kind, project=c.project, url=c.url,
                  org=org, first_seen=c.first_seen or today, last_seen=today,
                  workspace_id=self.workspace_id, created_by=self.user)
-        self.con.execute("INSERT INTO tasks(id,source,ref,state,work_id,org,last_seen,doc) VALUES(?,?,?,?,?,?,?,?)",
-                         (t.id, t.source, t.ref, t.state.value, t.work_id, t.org, t.last_seen.isoformat(), _dump(t)))
+        self.con.execute(
+            "INSERT INTO tasks(id,source,ref,state,work_id,org,col,last_seen,doc) VALUES(?,?,?,?,?,?,?,?,?)",
+            (t.id, t.source, t.ref, t.state.value, t.work_id, t.org, t.column.value,
+             t.last_seen.isoformat(), _dump(t)))
         self.audit(self.user, "task.new", f"{t.source}:{t.ref}", t.text[:80])
         return t
 
     def _save_task(self, t: Task) -> Task:
-        self.con.execute("UPDATE tasks SET state=?, work_id=?, org=?, last_seen=?, doc=? WHERE id=?",
-                         (t.state.value, t.work_id, t.org, t.last_seen.isoformat(), _dump(t), t.id))
+        self.con.execute("UPDATE tasks SET state=?, work_id=?, org=?, col=?, last_seen=?, doc=? WHERE id=?",
+                         (t.state.value, t.work_id, t.org, t.column.value, t.last_seen.isoformat(),
+                          _dump(t), t.id))
         return t
 
     def get_task(self, task_id: str) -> Optional[Task]:
@@ -347,6 +355,7 @@ class SQLiteRepository:
         if t is None:
             return None
         t.state = TaskState(state)
+        t.column = BoardColumn.done
         t.closed_at = _dt.now(_tz.utc)
         t.closed_by = by
         t.note = note or t.note
