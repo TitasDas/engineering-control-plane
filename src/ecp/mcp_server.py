@@ -95,16 +95,21 @@ def work_add_question(work_id: str, question: str, why_it_matters: str = "", tar
 
 @mcp.tool()
 def task_push(source: str, ref: str, text: str, kind: str = "next_action", project: str = "",
-              url: str = "", correlate_provider: str = "", correlate_ref: str = "") -> str:
+              url: str = "", assignee: str = "", assignee_is_me: bool = True,
+              correlate_provider: str = "", correlate_ref: str = "") -> str:
     """Record something I owe, from a system this machine cannot reach on its own, chiefly Slack and
     Jira. source is slack|jira|ecp, ref is that system's stable id (a thread ts, an issue key), kind is
     review|ticket|next_action|waiting_for|todo|question. Pushing the same (source, ref) twice updates the
-    task rather than duplicating it, and never resets its age. Do not push things that are already done."""
+    task rather than duplicating it, and never resets its age. Do not push things that are already done.
+
+    Set assignee to whoever the source says owns it, and assignee_is_me to false when that is someone
+    else: the task then sits in the board's Not assigned to me column until it is claimed or dropped."""
     if kind not in {k.value for k in TaskKind}:
         return f"error: kind must be one of {', '.join(k.value for k in TaskKind)}"
     correlate = [(correlate_provider, correlate_ref)] if correlate_provider and correlate_ref else []
     t = service().push_task(TaskCandidate(source=source, ref=ref, text=text, kind=TaskKind(kind),
-                                          project=project, url=url, correlate=correlate))
+                                          project=project, url=url, assignee=assignee,
+                                          assignee_is_me=assignee_is_me, correlate=correlate))
     return _j(t)
 
 

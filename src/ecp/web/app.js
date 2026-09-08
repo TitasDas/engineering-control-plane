@@ -252,30 +252,53 @@ async function renderWorkDetail(id) {
 }
 
 // ---------- Board ----------
-const COLS = [["todo", "To do"], ["doing", "In progress"], ["done", "Done"]];
+const COLS = [["todo", "To do"], ["doing", "In progress"], ["done", "Done"], ["not_mine", "Not assigned to me"]];
 let dragId = null;
 
+// Where each column can send a card. Drag works too, but every move is reachable by a button, because
+// a list of forty is faster to move with a click than a drag, and drag alone leaves keyboards out.
+const MOVES = {
+  todo: [["doing", "Start", "→"], ["done", "Done", "✓"]],
+  doing: [["todo", "Back to to do", "←"], ["done", "Done", "✓"]],
+  done: [["todo", "Reopen", "↺"]],
+  not_mine: [["todo", "Claim it", "＋"]],
+};
+
 function card(t) {
+  const moves = MOVES[t.column] || [];
+  const reorder = t.column === "todo" || t.column === "doing";
   return `<div class="tick task-card" draggable="true" data-card="${t.id}" data-col="${t.column}">
-    <div class="t">${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.text)}</a>` : esc(t.text)}</div>
+    <div class="t">${t.url
+      ? `<a href="${esc(t.url)}" target="_blank" rel="noopener" draggable="false">${esc(t.text)}</a>`
+      : esc(t.text)}</div>
     <div class="meta">
       <span class="pill ${ageClass(t.age_days)}">${t.age_days}d</span>
       <span class="pill">${esc(SOURCE_LABEL[t.source] || t.source)}</span>
       ${t.kind === "review" ? `<span class="pill dec">review</span>` : ""}
+      ${t.column === "not_mine" && t.assignee ? `<span class="pill dec">${esc(t.assignee)}</span>` : ""}
       ${org ? "" : `<span class="pill">${esc(orgName(t.org))}</span>`}
       ${t.project ? `<span class="proj">${esc(t.project)}</span>` : ""}
       ${t.work_id ? `<span class="pill done">${esc(t.work_id)}</span>` : ""}
+    </div>
+    <div class="cardacts">
+      ${reorder ? `<button class="mv" data-up="${t.id}" title="Move up the order">▲</button>
+                   <button class="mv" data-down="${t.id}" title="Move down the order">▼</button>` : ""}
+      ${moves.map(([to, label, glyph]) => `<button class="mv" data-move="${t.id}" data-to="${to}" title="${label}">${glyph}</button>`).join("")}
+      <button class="mv" data-drop="${t.id}" title="Not an action after all">✕</button>
     </div></div>`;
 }
 
 function viewBoard() {
   const b = state.board || { columns: { todo: [], doing: [], done: [] }, done_total: 0 };
   return `<div class="hdr"><h2>Board${org ? ` · ${esc(orgName(org))}` : ""}</h2>
-    <span class="sub">Drag a task between columns, or up and down to set the order you will do them in. Dropping one in Done closes it.</span></div>
+    <span class="sub">Move a task with the buttons on it, or drag it. The arrows set the order you will do them in. Done closes it; ✕ drops it.</span></div>
   ${sourceStrip()}
   <div class="board">${COLS.map(([k, label]) => {
     const items = b.columns[k] || [];
-    const note = k === "todo" ? "in the order I will do them" : k === "doing" ? "started, not finished" : "closed by me, or by the source";
+    const note = k === "todo" ? "in the order I will do them"
+      : k === "doing" ? "started, not finished"
+        : k === "done" ? "closed by me, or by the source"
+          : "someone else owns these";
     return `<div class="col" data-column="${k}">
       <h3><span>${label} <span class="colnote">${note}</span></span><span>${k === "done" ? b.done_total : items.length}</span></h3>
       <div class="colbody" data-dropbody="${k}">${items.map(card).join("") || `<div class="empty small">nothing here</div>`}</div>
@@ -283,7 +306,37 @@ function viewBoard() {
   }).join("")}</div>`;
 }
 
+function reorderWithin(id, delta) {
+  const b = state.board;
+  for (const [k] of COLS) {
+    const items = (b.columns[k] || []).map(t => t.id);
+    const i = items.indexOf(id);
+    if (i < 0) continue;
+    const j = i + delta;
+    if (j < 0 || j >= items.length) return null;
+    items.splice(j, 0, items.splice(i, 1)[0]);
+    return { column: k, order: items };
+  }
+  return null;
+}
+
 function wireBoard() {
+  document.querySelectorAll("[data-move]").forEach(el => el.onclick = async e => {
+    e.stopPropagation();
+    await post("/api/board/move", { task_id: el.dataset.move, column: el.dataset.to, order: [] });
+    if (el.dataset.to === "done") toast("Closed. It leaves the open list.");
+    if (el.dataset.to === "todo" && el.closest("[data-col='not_mine']")) toast("Claimed. It is on your board now.");
+    render();
+  });
+  document.querySelectorAll("[data-up],[data-down]").forEach(el => el.onclick = async e => {
+    e.stopPropagation();
+    const id = el.dataset.up || el.dataset.down;
+    const move = reorderWithin(id, el.dataset.up ? -1 : 1);
+    if (!move) return;
+    await post("/api/board/move", { task_id: id, column: move.column, order: move.order });
+    render();
+  });
+
   document.querySelectorAll("[data-card]").forEach(el => {
     el.addEventListener("dragstart", e => {
       dragId = el.dataset.card;
@@ -336,8 +389,12 @@ function weekRow(c, w) {
     ...w.slides.map(s => `<a href="${esc(s.url)}" target="_blank" rel="noopener">slides ${esc(s.label)}</a>`),
     w.recap ? `<a href="${esc(w.recap.url)}" target="_blank" rel="noopener">recap ${w.recap.minutes}m</a>` : "",
     w.assignment ? `<a href="${esc(w.assignment.href)}" target="_blank" rel="noopener">assignment</a>` : "",
-    w.reading_count ? `${w.reading_count} readings` : "",
   ].filter(Boolean).join(" · ");
+  const reading = w.reading.length
+    ? `<details><summary class="mono" style="cursor:pointer;font-size:10.5px;color:var(--ink2)">${w.reading.length} readings</summary>
+        <ul style="margin:4px 0 0;padding-left:18px">${w.reading.map(r =>
+          `<li><a href="${esc(r.href)}" target="_blank" rel="noopener">${esc(r.label)}</a></li>`).join("")}</ul></details>`
+    : "";
   const ticks = w.items.map(i =>
     `<button class="btn small ${i.done ? "on" : ""}" data-tick="${c.id}|${w.n}|${i.key}" data-val="${i.done ? "0" : "1"}"
       title="${i.done ? "Untick" : "Tick"} ${esc(i.label)}">${i.done ? "✓ " : ""}${esc(i.label)}</button>`).join(" ");
@@ -346,6 +403,7 @@ function weekRow(c, w) {
     <span>${esc(w.name)}${w.done_on ? ` <span class="pill done">closed ${esc(w.done_on)}</span>` : ""}
       <span class="sub2">week ${w.n}${w.hours ? ` · about ${w.hours}h` : ""}${links ? ` · ${links}` : ""}</span>
       ${w.goal ? `<span class="sub2">${esc(w.goal)}</span>` : ""}
+      ${reading ? `<span class="sub2">${reading}</span>` : ""}
       <span class="sub2" style="margin-top:6px">${ticks}</span></span>
     <span></span></div>`;
 }

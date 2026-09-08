@@ -91,7 +91,7 @@ def test_the_board_endpoint_matches_the_service(loaded, three=None):
     from ecp.api import create_app
     c = TestClient(create_app(loaded))
     b = c.get("/api/board").json()
-    assert set(b["columns"]) == {"todo", "doing", "done"}
+    assert set(b["columns"]) == {"todo", "doing", "done", "not_mine"}
     assert c.post("/api/board/move", json={"task_id": "nope", "column": "doing", "order": []}).status_code == 404
 
 
@@ -102,3 +102,40 @@ def test_a_dropped_task_can_be_brought_back(svc, three):
     back = svc.move_task(t.id, "todo")
     assert back.state == TaskState.open and back.column == BoardColumn.todo
     assert back.ref in ids(svc, "todo")
+
+
+def test_something_assigned_to_someone_else_lands_aside(svc, use_sources):
+    """A source that names an owner is believed. Nothing of mine is hidden by a source that stays quiet."""
+    use_sources(FakeSource(items=[
+        TaskCandidate(source="jira", ref="PROJ-1", text="mine", assignee="Titas Das", assignee_is_me=True),
+        TaskCandidate(source="jira", ref="PROJ-2", text="theirs", assignee="Sam", assignee_is_me=False),
+        TaskCandidate(source="jira", ref="PROJ-3", text="unsaid")]))
+    svc.sync()
+    b = svc.board()
+    assert [t["ref"] for t in b["columns"]["todo"]] == ["PROJ-1", "PROJ-3"]
+    assert [t["ref"] for t in b["columns"]["not_mine"]] == ["PROJ-2"]
+    assert b["columns"]["not_mine"][0]["assignee"] == "Sam"
+    assert svc.today()["task_counts"]["not_mine"] == 1
+    assert svc.today()["task_counts"]["open"] == 2, "the ones aside do not pad my own count"
+
+
+def test_claiming_one_moves_it_onto_my_board_and_a_sync_leaves_it(svc, use_sources):
+    src = FakeSource(items=[TaskCandidate(source="jira", ref="PROJ-2", text="theirs",
+                                          assignee="Sam", assignee_is_me=False)])
+    use_sources(src)
+    svc.sync()
+    t = svc.repo.list_tasks()[0]
+    claimed = svc.move_task(t.id, "todo")
+    assert claimed.column == BoardColumn.todo
+    svc.sync()
+    assert svc.repo.get_task(t.id).column == BoardColumn.todo, "my placement outlives the source's opinion"
+    assert "task.claimed" in [r["action"] for r in svc.repo.audit_tail(20)]
+
+
+def test_one_i_do_not_want_can_be_dropped(svc, use_sources):
+    use_sources(FakeSource(items=[TaskCandidate(source="jira", ref="PROJ-2", text="theirs",
+                                                assignee="Sam", assignee_is_me=False)]))
+    svc.sync()
+    t = svc.repo.list_tasks()[0]
+    svc.close_task(t.id, drop=True)
+    assert svc.board()["columns"]["not_mine"] == []

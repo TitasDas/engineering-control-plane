@@ -19,7 +19,10 @@ from ecp.domain import TaskCandidate, TaskKind
 from .base import SourceStatus
 
 ENV = ("ATLASSIAN_SITE", "ATLASSIAN_EMAIL", "ATLASSIAN_API_TOKEN")
-DEFAULT_JQL = "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC"
+# Wider than "assigned to me" on purpose: an issue I raised and someone else now owns is context I want
+# on the board, sitting aside, rather than something I only discover when it is late.
+DEFAULT_JQL = ("(assignee = currentUser() OR reporter = currentUser()) "
+               "AND statusCategory != Done ORDER BY updated DESC")
 
 
 class JiraSource:
@@ -63,8 +66,10 @@ class JiraSource:
 
     def fetch(self) -> list[TaskCandidate]:
         data = self._get("/rest/api/3/search/jql", {"jql": self.jql, "maxResults": self.limit,
-                                                    "fields": "summary,status,priority,created,project"})
+                                                    "fields": "summary,status,priority,created,project,assignee"})
         site, _, _ = self._creds()
+        me = self._get("/rest/api/3/myself", {})
+        my_id, my_name = me.get("accountId", ""), me.get("displayName", "")
         out: list[TaskCandidate] = []
         for issue in data.get("issues", []):
             f = issue.get("fields", {})
@@ -73,10 +78,15 @@ class JiraSource:
                 first = datetime.fromisoformat(created.replace("Z", "+00:00")).date()
             except Exception:
                 first = date.today()
+            who = f.get("assignee") or {}
+            assignee = who.get("displayName", "")
+            # Unassigned counts as mine to pick up. Assigned to someone else sits aside until I claim it.
+            is_me = (not who) or who.get("accountId") == my_id or assignee == my_name
             out.append(TaskCandidate(
                 source=self.name, ref=issue["key"], kind=TaskKind.ticket,
                 project=(f.get("project") or {}).get("key", ""),
                 url=f"{site}/browse/{issue['key']}",
                 text=f"{f.get('summary', '')} [{(f.get('status') or {}).get('name', '')}]",
+                assignee=assignee or ("unassigned" if not who else ""), assignee_is_me=is_me,
                 first_seen=first, correlate=[("jira", issue["key"])]))
         return out

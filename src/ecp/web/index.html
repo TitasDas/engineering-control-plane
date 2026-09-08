@@ -79,12 +79,18 @@ button.btn:disabled{opacity:.5;cursor:default}
 .card{background:var(--bg2);border:1px solid var(--rule);border-radius:7px;padding:14px;box-shadow:var(--shadow)}
 .card h4{margin:0 0 5px;font-size:15px;font-family:"IBM Plex Sans",sans-serif}
 .card .meta{font-family:"IBM Plex Mono",monospace;font-size:11px;color:var(--ink2);display:flex;gap:8px;flex-wrap:wrap;margin-top:9px}
-.board{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;align-items:stretch}
+.board{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;align-items:stretch}
+@media (max-width:1500px){.board{grid-template-columns:repeat(2,1fr)}}
 .col{background:var(--bg2);border:1px solid var(--rule);border-radius:7px;padding:12px;min-height:120px}
 .col>h3{font-size:12px;font-family:"IBM Plex Mono",monospace;letter-spacing:.07em;text-transform:uppercase;color:var(--ink2);margin-bottom:10px;display:flex;justify-content:space-between}
 .tick{background:var(--bg);border:1px solid var(--rule);border-radius:6px;padding:11px;margin-bottom:9px;cursor:pointer}
 .tick:hover{border-color:var(--accent)}
-.task-card{cursor:grab}
+.task-card{cursor:grab;position:relative}
+.cardacts{display:flex;gap:4px;margin-top:9px;opacity:.55;transition:opacity .12s}
+.task-card:hover .cardacts,.task-card:focus-within .cardacts{opacity:1}
+.mv{font:inherit;font-size:12px;line-height:1;padding:4px 8px;border-radius:4px;border:1px solid var(--rule);background:var(--bg2);color:var(--ink2);cursor:pointer}
+.mv:hover{border-color:var(--accent);color:var(--accent-ink)}
+.col[data-column="not_mine"]{border-style:dashed}
 .task-card:active{cursor:grabbing}
 .task-card.dragging{opacity:.45;border-style:dashed}
 .col.over{border-color:var(--accent);background:var(--accent-fill)}

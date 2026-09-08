@@ -303,13 +303,18 @@ class SQLiteRepository:
             t.url = c.url or t.url
             t.project = c.project or t.project
             t.org = org or t.org
+            if c.assignee or not c.assignee_is_me:      # the source knows; believe it
+                t.assignee = c.assignee
+                t.assignee_is_me = c.assignee_is_me
             if t.state == TaskState.quiet:      # restated after going quiet means it is open again
                 t.state = TaskState.open
                 t.column = BoardColumn.todo
             self._save_task(t)
             return t
         t = Task(source=c.source, ref=c.ref, text=c.text, kind=c.kind, project=c.project, url=c.url,
-                 org=org, first_seen=c.first_seen or today, last_seen=today,
+                 org=org, assignee=c.assignee, assignee_is_me=c.assignee_is_me,
+                 column=BoardColumn.todo if c.assignee_is_me else BoardColumn.not_mine,
+                 first_seen=c.first_seen or today, last_seen=today,
                  workspace_id=self.workspace_id, created_by=self.user)
         self.con.execute(
             "INSERT INTO tasks(id,source,ref,state,work_id,org,col,last_seen,doc) VALUES(?,?,?,?,?,?,?,?,?)",

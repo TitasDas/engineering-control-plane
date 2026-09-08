@@ -38,6 +38,20 @@ class LearningBody(BaseModel):
     done: bool
 
 
+class PushBody(BaseModel):
+    """What an agent session sends for a system this process cannot reach itself."""
+    source: str
+    ref: str
+    text: str
+    kind: str = "next_action"
+    project: str = ""
+    url: str = ""
+    assignee: str = ""
+    assignee_is_me: bool = True
+    origin: str = ""
+    correlate: list[list[str]] = []
+
+
 class MoveBody(BaseModel):
     task_id: str
     column: str                      # todo | doing | done
@@ -164,6 +178,23 @@ def create_app(service: Optional[Service] = None, sync_seconds: int = 0) -> Fast
         except ValueError as e:
             raise HTTPException(400, str(e))
         return dict(t.model_dump(mode="json"), age_days=t.age_days)
+
+    @app.post("/api/tasks/push")
+    def push(body: list[PushBody]):
+        """Same contract as the task_push MCP tool, in bulk. Read-only systems push what they found;
+        the store decides what is new, what is still open and what has gone quiet."""
+        from ecp.domain import TaskCandidate, TaskKind
+        kinds = {k.value for k in TaskKind}
+        out = []
+        for b in body:
+            if b.kind not in kinds:
+                raise HTTPException(400, f"kind must be one of {', '.join(sorted(kinds))}")
+            t = svc.push_task(TaskCandidate(
+                source=b.source, ref=b.ref, text=b.text, kind=TaskKind(b.kind), project=b.project,
+                url=b.url, assignee=b.assignee, assignee_is_me=b.assignee_is_me, origin=b.origin,
+                correlate=[(c[0], c[1]) for c in b.correlate if len(c) == 2]))
+            out.append({"id": t.id, "ref": t.ref, "column": t.column.value, "org": t.org})
+        return {"pushed": len(out), "tasks": out}
 
     @app.get("/api/orgs")
     def orgs():

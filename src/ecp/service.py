@@ -248,15 +248,16 @@ class Service:
 
     # ---- the board ----
     def board(self, org: str | None = None, done_limit: int = 25) -> dict:
-        """Three columns of real tasks. To do and In progress hold what is open; Done holds what I have
-        closed, most recent first, capped because it only exists to show what just left the board."""
+        """Four columns of real tasks. To do and In progress hold what is open and mine. Not assigned to
+        me holds what a source says belongs to someone else, until I claim it or drop it. Done holds what
+        I have closed, most recent first, capped because it only exists to show what just left the board."""
         open_tasks = self.repo.list_tasks("open", org=org)
         done_tasks = sorted(self.repo.list_tasks("done", org=org),
                             key=lambda t: t.closed_at or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
         cols = {c.value: [] for c in BoardColumn}
         for t in open_tasks:
             cols[t.column.value if t.column != BoardColumn.done else BoardColumn.todo.value].append(t)
-        for name in (BoardColumn.todo.value, BoardColumn.doing.value):
+        for name in (BoardColumn.todo.value, BoardColumn.doing.value, BoardColumn.not_mine.value):
             cols[name].sort(key=lambda t: t.sort_key)
         cols[BoardColumn.done.value] = done_tasks[:done_limit]
         return {"columns": {k: [dict(t.model_dump(mode="json"), age_days=t.age_days) for t in v]
@@ -275,6 +276,9 @@ class Service:
         t = self.repo.get_task(task_id)
         if t is None:
             raise KeyError(f"task {task_id} does not exist")
+        if col != BoardColumn.not_mine and t.column == BoardColumn.not_mine:
+            self.repo.audit(self.config.user, "task.claimed", f"{t.source}:{t.ref}",
+                            f"was assigned to {t.assignee or 'someone else'}")
         if col == BoardColumn.done:
             t = self.repo.close_task(task_id, by="me", state="done")  # type: ignore[assignment]
         else:
@@ -342,6 +346,8 @@ class Service:
         tasks = self.tasks("open", org=org)
         quiet = self.repo.list_tasks("quiet", org=org)
         doing = [t for t in tasks if t.column == BoardColumn.doing]
+        not_mine = [t for t in tasks if t.column == BoardColumn.not_mine]
+        tasks = [t for t in tasks if t.column != BoardColumn.not_mine]
         return {
             "reports_waiting": [r.model_dump(mode="json") for r in reps],
             "disputed": sum(1 for r in reps if r.disputed),
@@ -355,7 +361,9 @@ class Service:
             "org": org,
             "orgs": self.org_summary(),
             "doing": [dict(t.model_dump(mode="json"), age_days=t.age_days) for t in doing],
+            "not_mine": [dict(t.model_dump(mode="json"), age_days=t.age_days) for t in not_mine],
             "task_counts": {"open": len(tasks), "quiet": len(quiet), "doing": len(doing),
+                            "not_mine": len(not_mine),
                             "stale": sum(1 for t in tasks if t.age_days >= 21),
                             "by_source": {s: sum(1 for t in tasks if t.source == s) for s in sorted({t.source for t in tasks})}},
         }

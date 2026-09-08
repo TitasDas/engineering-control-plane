@@ -29,6 +29,7 @@ class BoardColumn(str, Enum):
     todo = "todo"
     doing = "doing"
     done = "done"
+    not_mine = "not_mine"      # someone else is assigned; it sits aside until I claim it or drop it
 
 
 class TaskKind(str, Enum):
@@ -47,6 +48,8 @@ class Task(Stamped):
     text: str
     kind: TaskKind = TaskKind.next_action
     org: str = "unassigned"        # which organisation this belongs to, decided by the org rules
+    assignee: str = ""             # who the source says owns it, empty when the source does not say
+    assignee_is_me: bool = True    # unknown counts as mine, so nothing is hidden by accident
     project: str = ""              # repo, channel, board, journal heading
     url: str = ""
     state: TaskState = TaskState.open
@@ -82,6 +85,8 @@ class TaskCandidate(BaseModel):
     kind: TaskKind = TaskKind.next_action
     project: str = ""
     url: str = ""
+    assignee: str = ""
+    assignee_is_me: bool = True
     origin: str = ""                       # the source's own sub-bucket, e.g. loops' advance/hobby/todo
     first_seen: Optional[date] = None      # when the source knows better than we do
     correlate: list[tuple[str, str]] = Field(default_factory=list)  # (provider, ref) pairs to match a WORK item on
