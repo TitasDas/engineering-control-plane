@@ -8,6 +8,7 @@ Terminal=false
 Categories=Development;
 Keywords=agents;work;inbox;reports;approvals;control plane;
 StartupNotify=false
+StartupWMClass=ecp
 Actions=stop;logs;
 
 [Desktop Action stop]

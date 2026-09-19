@@ -22,6 +22,31 @@ notify() {
 
 healthy() { curl -sf --max-time 2 "$HEALTH" >/dev/null 2>&1; }
 
+# Open the inbox. First choice is the native GTK window in bin/ecp-window: a real
+# window, no browser, no address bar, its own taskbar entry and icon. It runs on the
+# system Python because that is where WebKit2 is exposed through PyGObject.
+# Without that, a Chromium browser in --app mode gives the same shape with a separate
+# profile, so it stays out of your everyday browsing session. Failing both, a plain tab.
+open_ui() {
+  if [ -x "$REPO/bin/ecp-window" ] && /usr/bin/python3 -c 'import gi' >/dev/null 2>&1; then
+    setsid nohup "$REPO/bin/ecp-window" "$URL" >>"$LOG" 2>&1 < /dev/null &
+    return 0
+  fi
+  local b
+  for b in google-chrome-stable google-chrome chromium chromium-browser microsoft-edge brave-browser; do
+    command -v "$b" >/dev/null 2>&1 || continue
+    setsid nohup "$b" \
+      --app="$URL" \
+      --class=ecp \
+      --user-data-dir="$HOME/.local/state/ecp/window" \
+      --no-first-run \
+      --no-default-browser-check \
+      >/dev/null 2>&1 < /dev/null &
+    return 0
+  done
+  xdg-open "$URL" >/dev/null 2>&1 &
+}
+
 case "${1:-start}" in
   stop)
     if ! healthy; then notify "Not running."; exit 0; fi
@@ -39,7 +64,7 @@ case "${1:-start}" in
 esac
 
 if healthy; then
-  xdg-open "$URL" >/dev/null 2>&1 &
+  open_ui
   exit 0
 fi
 
@@ -62,7 +87,7 @@ for _ in $(seq 1 "$WAIT_SECS"); do
 done
 
 if healthy; then
-  xdg-open "$URL" >/dev/null 2>&1 &
+  open_ui
 else
   notify "Did not start within ${WAIT_SECS}s. See $LOG"
   exit 1

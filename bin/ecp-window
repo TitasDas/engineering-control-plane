@@ -1,0 +1,118 @@
+#!/usr/bin/python3
+"""A native window for the Engineering Control Plane inbox.
+
+GTK and WebKit, no browser. Deliberately run by the system Python: WebKit2 is
+exposed through PyGObject, which apt ships (python3-gi, gir1.2-webkit2-4.1) and
+pip cannot build here. The server itself still runs in the project's own venv.
+
+  ecp-window [url]        default http://127.0.0.1:8765, or $ECP_URL
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from urllib.parse import urlparse
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+for _v in ("4.1", "4.0"):
+    try:
+        gi.require_version("WebKit2", _v)
+        break
+    except ValueError:
+        continue
+else:
+    sys.exit("No WebKit2 typelib. Install gir1.2-webkit2-4.1.")
+
+from gi.repository import GLib, Gtk, WebKit2  # noqa: E402
+
+# Matches StartupWMClass in ecp.desktop, so the window takes the app's own
+# taskbar entry and icon instead of looking like a stray Python process.
+GLib.set_prgname("ecp")
+
+URL = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("ECP_URL", "http://127.0.0.1:8765")
+HOST = urlparse(URL).hostname
+GEOMETRY = os.path.join(
+    os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")), "ecp", "window.json"
+)
+
+
+def load_geometry() -> tuple[int, int, bool]:
+    try:
+        with open(GEOMETRY) as fh:
+            g = json.load(fh)
+        return int(g["width"]), int(g["height"]), bool(g.get("maximized"))
+    except (OSError, ValueError, KeyError, TypeError):
+        return 1280, 860, False
+
+
+def save_geometry(window: Gtk.Window) -> None:
+    maximized = window.is_maximized()
+    # get_size() on a maximized window reports the screen, which would then become
+    # the restored size next time. Keep the size it had before it was maximized.
+    width, height = window.restored_size if maximized else window.get_size()
+    try:
+        os.makedirs(os.path.dirname(GEOMETRY), exist_ok=True)
+        with open(GEOMETRY, "w") as fh:
+            json.dump({"width": width, "height": height, "maximized": maximized}, fh)
+    except OSError:
+        pass  # A window that cannot remember its size is still a usable window.
+
+
+def on_decide(_view, decision, decision_type) -> bool:
+    """Keep the window on the local app. Anything else is a real link: hand it to the browser."""
+    if decision_type != WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
+        return False
+    uri = decision.get_navigation_action().get_request().get_uri()
+    if urlparse(uri).hostname in (HOST, None):
+        return False
+    decision.ignore()
+    Gtk.show_uri_on_window(None, uri, Gtk.get_current_event_time())
+    return True
+
+
+def on_key(window, event) -> bool:
+    from gi.repository import Gdk
+
+    ctrl = event.state & Gdk.ModifierType.CONTROL_MASK
+    key = Gdk.keyval_name(event.keyval)
+    if ctrl and key in ("r", "R"):
+        window.view.reload()
+    elif ctrl and key in ("q", "Q", "w", "W"):
+        window.close()
+    elif key == "F5":
+        window.view.reload()
+    else:
+        return False
+    return True
+
+
+def main() -> None:
+    width, height, maximized = load_geometry()
+
+    window = Gtk.Window(title="Engineering Control Plane")
+    window.set_default_size(width, height)
+    window.set_icon_name("ecp")
+    if maximized:
+        window.maximize()
+
+    window.view = WebKit2.WebView()
+    window.view.connect("decide-policy", on_decide)
+    window.view.load_uri(URL)
+    window.add(window.view)
+
+    window.restored_size = (width, height)
+    window.connect(
+        "size-allocate",
+        lambda w, _a: None if w.is_maximized() else setattr(w, "restored_size", w.get_size()),
+    )
+    window.connect("key-press-event", on_key)
+    window.connect("destroy", lambda w: (save_geometry(w), Gtk.main_quit()))
+    window.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

@@ -42,10 +42,25 @@ from the environment only. If one is missing, the error names the variable.
 | Where | How |
 |---|---|
 | Menu or panel | **Engineering Control Plane**. Right-click for Stop and Open launcher log |
-| Shell | `ecp-launch` starts it if needed and opens the browser |
+| Shell | `ecp-launch` starts it if needed and opens the app window |
 | Directly | `ecp ui`, or `ecp ui --port 9000 --no-open` |
 
-The launcher is safe to run twice: if the server is already up it just opens the tab.
+The inbox opens in a native GTK window, not a browser tab: no address bar, its own
+taskbar entry, its own icon, and it remembers its size. Links that point anywhere other
+than the local app open in your real browser instead, so the window stays on the app.
+Ctrl-R or F5 reloads, Ctrl-W closes.
+
+That window is [bin/ecp-window](bin/ecp-window), and it runs on the system Python rather
+than the project venv, because WebKit is reached through PyGObject and apt is the only
+thing that supplies it here. On Debian and Ubuntu that is `python3-gi` and
+`gir1.2-webkit2-4.1`, both of which are usually already installed. Nothing is added to
+the project's own dependencies.
+
+If PyGObject is missing, the launcher falls back to Chrome, Chromium, Edge or Brave in
+app mode, on a profile of its own under `~/.local/state/ecp/window` so it stays out of
+your everyday browsing session. Failing that too, it opens a normal tab.
+
+The launcher is safe to run twice: if the server is already up it just opens the window.
 It listens on 127.0.0.1 only.
 
 ## Organisations
