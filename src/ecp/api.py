@@ -8,6 +8,7 @@ from typing import Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from ecp.domain import PROFILES
@@ -88,6 +89,9 @@ def create_app(service: Optional[Service] = None, sync_seconds: int = 0) -> Fast
     @app.get("/app.js")
     def js():
         return FileResponse(WEB / "app.js", media_type="application/javascript")
+
+    # The stylesheet, the fonts and the logo. They ship in the package, so the app works offline.
+    app.mount("/assets", StaticFiles(directory=WEB / "assets"), name="assets")
 
     @app.get("/api/today")
     def today(org: Optional[str] = None):

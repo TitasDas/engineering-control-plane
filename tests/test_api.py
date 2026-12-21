@@ -57,3 +57,13 @@ def test_send_back_puts_the_work_back_in_flight(client):
     client.post(f"/api/reports/{rep['id']}/review", json={"outcome": "sent_back", "note": "re-run on prod"})
     w = client.get(f"/api/work/{rep['work_id']}").json()["work"]
     assert w["status"] == "implementing" and "prod" in w["next_action"]
+
+
+def test_the_page_and_everything_it_links_to_are_served_locally(loaded):
+    c = TestClient(create_app(loaded))
+    page = c.get("/").text
+    assert "http://" not in page and "https://" not in page      # nothing is fetched from the network
+    for path in ["/app.js", "/assets/style.css", "/assets/logo.svg",
+                 "/assets/fonts/InstrumentSans-Regular.ttf", "/assets/fonts/InstrumentSans-Bold.ttf",
+                 "/assets/fonts/GeistMono-Regular.ttf"]:
+        assert c.get(path).status_code == 200, path

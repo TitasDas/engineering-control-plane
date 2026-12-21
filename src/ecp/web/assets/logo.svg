@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Engineering Control Plane">
+  <!-- Drawn on a 16 by 16 grid (8 units a cell) so every edge lands on a pixel at 16 px. -->
+  <rect width="128" height="128" rx="28" fill="#16181C"/>
+  <!-- the spine: the one place everything reports to -->
+  <rect x="32" y="32" width="16" height="64" rx="3" fill="#F0A500"/>
+  <!-- three lanes of work, each a different length -->
+  <rect x="56" y="32" width="40" height="16" rx="3" fill="#F5F4F0"/>
+  <rect x="56" y="56" width="24" height="16" rx="3" fill="#F5F4F0"/>
+  <rect x="56" y="80" width="32" height="16" rx="3" fill="#F5F4F0"/>
+</svg>
