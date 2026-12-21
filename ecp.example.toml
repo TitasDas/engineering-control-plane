@@ -78,8 +78,8 @@ merge = "publish"
 # Courses and books I am working through. Read from the folder where the work happens, never copied
 # into the database: the repo stays the source of truth and this is a view onto it. A folder needs
 # data/syllabus.json and data/progress.json in it. `render` is optional and runs after a tick so the
-# repo's checklist and my Obsidian note stay in step.
+# repo's checklist and my notes stay in step.
 [[learning.courses]]
-path = "~/work/cs146s-modern-software-dev"
-render = "bin/cs146s render"
-note = "~/Documents/Obsidian Vault/Learning/CS146S - The Modern Software Developer.md"
+path = "~/courses/my-course"
+render = "bin/render"
+note = "~/notes/my-course.md"

@@ -431,7 +431,7 @@ function viewLearning() {
   const cs = state.learning || [];
   if (!cs.length) return `<div class="hdr"><h2>Learning</h2><span class="sub">What I am working through</span></div>
     <div class="empty">No courses yet. Add one to <span class="mono">~/.config/ecp/config.toml</span>:<br><br>
-    <span class="mono">[[learning.courses]]<br>path = "~/work/cs146s-modern-software-dev"</span><br><br>
+    <span class="mono">[[learning.courses]]<br>path = "~/courses/my-course"</span><br><br>
     The folder needs <span class="mono">data/syllabus.json</span> and <span class="mono">data/progress.json</span> in it.</div>`;
   const items = cs.reduce((n, c) => n + c.items_done, 0), total = cs.reduce((n, c) => n + c.items_total, 0);
   return `<div class="hdr"><h2>Learning</h2><span class="sub">${cs.length} course${cs.length === 1 ? "" : "s"} · ${items} of ${total} items done</span></div>

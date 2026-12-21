@@ -245,9 +245,9 @@ The Learning tab tracks courses you are working through, and it stores none of i
 
 ```toml
 [[learning.courses]]
-path = "~/work/cs146s-modern-software-dev"
-render = "bin/cs146s render"     # optional, run after a tick so the repo's own files stay in step
-note = "~/Documents/Obsidian Vault/Learning/CS146S - The Modern Software Developer.md"
+path = "~/courses/my-course"
+render = "bin/render"     # optional, run after a tick so the repo's own files stay in step
+note = "~/notes/my-course.md"
 org = "personal"                 # a label only: the org switcher does not filter this tab
 ```
 
@@ -257,8 +257,8 @@ Ticking an item writes to that folder's progress file and runs `render`. The rep
 
 ```bash
 ecp learning                                   # every course, week by week
-ecp learning-tick cs146s-modern-software-dev 1 slides
-ecp learning-tick cs146s-modern-software-dev 1 slides --undo
+ecp learning-tick my-course 1 slides
+ecp learning-tick my-course 1 slides --undo
 ```
 
 ## Layout
