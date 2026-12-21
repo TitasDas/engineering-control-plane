@@ -2,6 +2,8 @@
 
 One work layer over the tools an engineering team already uses. It keeps your tasks and the memory of each piece of work on your own machine, and hands that memory to whichever coding agent you point at it.
 
+![A short tour: the Today view, a report with its evidence, messages waiting for approval, and the board](docs/screenshots/overview.gif)
+
 ![The Today view, with a report to check and the open tasks grouped by kind](docs/screenshots/today.png)
 
 The screenshots on this page use invented demo data.
