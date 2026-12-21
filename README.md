@@ -1,10 +1,12 @@
+<p align="center"><img src="desktop/ecp.svg" width="72" height="72" alt="The Engineering Control Plane logo"></p>
+
 # Engineering Control Plane
 
 One work layer over the tools an engineering team already uses. It keeps your tasks and the memory of each piece of work on your own machine, and hands that memory to whichever coding agent you point at it.
 
 ![A short tour: the Today view, a report with its evidence, messages waiting for approval, and the board](docs/screenshots/overview.gif)
 
-![The Today view, with a report to check and the open tasks grouped by kind](docs/screenshots/today.png)
+![The Today view: the counts for the day, a report and two messages waiting on you, and the open tasks grouped by kind](docs/screenshots/today.png)
 
 The screenshots on this page use invented demo data.
 
@@ -108,6 +110,10 @@ Secrets are read from the environment only. If one is missing, the error names t
 
 The app opens in a native GTK window with no address bar. It has its own taskbar entry and its own icon, and it remembers its size. A link that points anywhere other than the local app opens in your real browser, so the window stays on the app. Ctrl-R or F5 reloads. Ctrl-W closes.
 
+The Theme button switches between dark, light and the system setting.
+
+![The Today view in the dark theme](docs/screenshots/dark.png)
+
 That window is [bin/ecp-window](bin/ecp-window). It runs on the system Python instead of the project venv, because WebKit is reached through PyGObject and apt is the only thing that supplies it here. On Debian and Ubuntu that is `python3-gi` and `gir1.2-webkit2-4.1`, and both are usually installed already. Nothing is added to the project's own dependencies.
 
 If PyGObject is missing, the launcher falls back to a browser in app mode. It looks for these, in this order:
@@ -125,7 +131,7 @@ The launcher is safe to run twice. If the server is already up, it just opens th
 
 The Board tab shows your tasks in columns. You move a task with the buttons on its card, or you drag it. The arrows set the order you will do them in. Moving a task to Done closes it, and moving it back reopens it.
 
-![The board, with To do, In progress, Done and Not assigned to me columns](docs/screenshots/board.png)
+![The board, with To do, In progress, Done and Not assigned to me columns, and the move buttons on each card](docs/screenshots/board.png)
 
 A task that someone else owns sits in its own column, Not assigned to me.
 
@@ -165,6 +171,8 @@ The selected org sticks between sessions. It is also in the URL, so `?org=exampl
 ## Where the task list comes from
 
 `ecp sync` pulls every enabled source and reconciles what you owe. The app does the same on a timer, and it has a Sync now button. There is no sample data, so the first list you see is your own.
+
+![The Tasks tab: every open task, oldest first, with filters for state and source](docs/screenshots/tasks.png)
 
 | Source | Reaches it how | Gives you |
 |---|---|---|
@@ -235,13 +243,15 @@ Every agent run ends in one report with the same parts, in this order.
 
 After those come the messages it proposes to send, each marked post or paste. It can also carry questions it needs you to answer.
 
-![A report in the Inbox, with its seven parts and two proposed messages waiting for approval](docs/screenshots/inbox-report.png)
+![A report in the Inbox, with its seven numbered parts, a question, and two proposed messages waiting for approval](docs/screenshots/inbox-report.png)
 
 Filing a report creates one pending approval per proposed message and sends nothing. A Slack message is always handed back as paste-ready text for you to post yourself.
 
 ## What you are learning
 
 The Learning tab tracks courses you are working through, and it stores none of it. A course already has a folder with the work in it, so point the ECP at that folder and it reads what is there.
+
+![The Learning tab: one course with its progress, and each week with the items to tick](docs/screenshots/learning.png)
 
 ```toml
 [[learning.courses]]
