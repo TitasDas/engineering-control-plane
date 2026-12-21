@@ -1,43 +1,102 @@
 # Engineering Control Plane
 
-One work layer over the tools an engineering team already uses. You state a task once. Agents work it in parallel, each in its own worktree, and report back in a fixed shape. You read the report instead of doing the task. Nothing leaves the machine without your yes.
+One work layer over the tools an engineering team already uses. It keeps your tasks and the memory of each piece of work on your own machine, and hands that memory to whichever coding agent you point at it.
 
-Status: release 0.1 in progress. Today the store, the `ecp` command and the MCP server exist. Dispatch, verification and the inbox follow.
+![The Today view, with a report to check and the open tasks grouped by kind](docs/screenshots/today.png)
+
+The screenshots on this page use invented demo data.
+
+## Status
+
+Release 0.1 is in progress. The version in `pyproject.toml` is `0.1.0a0`.
+
+What exists today:
+
+- the SQLite store
+- the `ecp` command
+- the MCP server
+- the local app, shown in the screenshots on this page
+- task sync from the sources listed further down
+
+What follows:
+
+- Dispatch. The plan is that you state a task once and agents work it in parallel, each in its own worktree. Today an agent session files its report through the MCP server or `ecp report`.
+- The independent check, where a model from the other vendor reviews a report.
+- Connectors that post an approved message. Today approving a message records your yes and sends nothing.
 
 ## What it is not
 
-Not another chat window and not another to-do list. Your ticket system stays the ticket system, your chat stays where your team talks. The ECP remembers the work across all of them and hands that memory to whichever coding agent you point at it.
+It does not replace your chat window or your to-do list. Your ticket system stays the ticket system, and your chat stays where your team talks. The ECP remembers the work across them.
 
-## Install
+## Quick start
 
 You need Python 3.10 or newer and [uv](https://docs.astral.sh/uv/).
 
+1. Clone the repository.
+
+   ```bash
+   git clone https://github.com/TitasDas/engineering-control-plane.git ~/work/engineering-control-plane
+   cd ~/work/engineering-control-plane
+   ```
+
+2. Run the installer.
+
+   ```bash
+   ./install.sh
+   ```
+
+3. Pull your tasks and look at them.
+
+   ```bash
+   ecp sync      # pull every enabled source
+   ecp tasks     # what you owe, oldest first
+   ```
+
+4. Open the app.
+
+   ```bash
+   ecp-launch
+   ```
+
+The installer syncs dependencies, then creates the config and the store. It puts `ecp` and `ecp-launch` on your path. It also adds an application-menu entry with its icon. Run it again after a pull, since it is idempotent.
+
+The `ecp` on your path expects the repository at `~/work/engineering-control-plane`. If you cloned it somewhere else, set `ECP_REPO` to that folder.
+
+`./install.sh --uninstall` removes what the installer put on your path and in the application menu. It leaves your data alone.
+
+To skip the desktop side entirely, run `uv sync --extra dev && uv run ecp init`.
+
+### Try it on a throwaway store
+
+You can point everything at a temporary store, so your real one is untouched.
+
 ```bash
-git clone <this repo> ~/work/engineering-control-plane
-cd ~/work/engineering-control-plane
-./install.sh
+export ECP_CONFIG=/tmp/ecp-demo/config.toml
+export ECP_DB=/tmp/ecp-demo/ecp.sqlite
+uv run ecp init
+uv run ecp new "Add rate limiting to the API"
+uv run ecp list
 ```
 
-That syncs dependencies, creates the config and store, puts `ecp` and `ecp-launch` on your
-path, and adds an application-menu entry with its icon. Run it again after a pull; it is
-idempotent. `./install.sh --uninstall` removes the launcher, the entry and the icons and
-leaves your data alone.
+`ecp --config PATH` and `ecp --db PATH` do the same for one command.
 
-On Cinnamon, `./install.sh --pin` also puts it on the panel, next to whichever app you name:
+### Pin it to the panel
+
+On Cinnamon, `./install.sh --pin` also puts it on the panel, next to whichever app you name.
 
 ```bash
 ./install.sh --pin code.desktop     # sits just after VS Code
 ```
 
-It backs up the panel config into `~/.local/state/ecp/` before touching it. On any other
-desktop, pin it by hand from the application menu.
+It backs up the panel config into `~/.local/state/ecp/` before touching it. On any other desktop, pin it by hand from the application menu.
 
-To skip the desktop side entirely: `uv sync --extra dev && uv run ecp init`.
+### Configuration
 
-Copy `ecp.example.toml` if you want to change the store path or the policy. Secrets are read
-from the environment only. If one is missing, the error names the variable.
+The config lives at `~/.config/ecp/config.toml`, and `ecp init` creates it from `ecp.example.toml`. Edit it to change the store path or the policy. The organisations and the sources are set there too.
 
-### Open it
+Secrets are read from the environment only. If one is missing, the error names the variable.
+
+## Open it
 
 | Where | How |
 |---|---|
@@ -45,48 +104,65 @@ from the environment only. If one is missing, the error names the variable.
 | Shell | `ecp-launch` starts it if needed and opens the app window |
 | Directly | `ecp ui`, or `ecp ui --port 9000 --no-open` |
 
-The inbox opens in a native GTK window, not a browser tab: no address bar, its own
-taskbar entry, its own icon, and it remembers its size. Links that point anywhere other
-than the local app open in your real browser instead, so the window stays on the app.
-Ctrl-R or F5 reloads, Ctrl-W closes.
+The app opens in a native GTK window with no address bar. It has its own taskbar entry and its own icon, and it remembers its size. A link that points anywhere other than the local app opens in your real browser, so the window stays on the app. Ctrl-R or F5 reloads. Ctrl-W closes.
 
-That window is [bin/ecp-window](bin/ecp-window), and it runs on the system Python rather
-than the project venv, because WebKit is reached through PyGObject and apt is the only
-thing that supplies it here. On Debian and Ubuntu that is `python3-gi` and
-`gir1.2-webkit2-4.1`, both of which are usually already installed. Nothing is added to
-the project's own dependencies.
+That window is [bin/ecp-window](bin/ecp-window). It runs on the system Python instead of the project venv, because WebKit is reached through PyGObject and apt is the only thing that supplies it here. On Debian and Ubuntu that is `python3-gi` and `gir1.2-webkit2-4.1`, and both are usually installed already. Nothing is added to the project's own dependencies.
 
-If PyGObject is missing, the launcher falls back to Chrome, Chromium, Edge or Brave in
-app mode, on a profile of its own under `~/.local/state/ecp/window` so it stays out of
-your everyday browsing session. Failing that too, it opens a normal tab.
+If PyGObject is missing, the launcher falls back to a browser in app mode. It looks for these, in this order:
 
-The launcher is safe to run twice: if the server is already up it just opens the window.
-It listens on 127.0.0.1 only.
+- Chrome
+- Chromium
+- Edge
+- Brave
+
+The browser gets a profile of its own under `~/.local/state/ecp/window`, so it stays out of your everyday browsing session. If none of those is installed, it opens a normal tab.
+
+The launcher is safe to run twice. If the server is already up, it just opens the window. The server listens on 127.0.0.1 only.
+
+## The board
+
+The Board tab shows your tasks in columns. You move a task with the buttons on its card, or you drag it. The arrows set the order you will do them in. Moving a task to Done closes it, and moving it back reopens it.
+
+![The board, with To do, In progress, Done and Not assigned to me columns](docs/screenshots/board.png)
+
+A task that someone else owns sits in its own column, Not assigned to me.
+
+The same board is in the shell:
+
+```bash
+ecp board
+ecp move-task <task-id> doing     # todo | doing | done
+```
 
 ## Organisations
 
-Work is split by organisation, and the switcher in the header is how you move between them. Ships
-with three: a client, your own products, and personal. Change them in `config.toml`.
+Work is split by organisation, and the switcher in the header moves between them. The example config ships with three:
 
-A task's org is decided by rules, never by reading its wording. A repository in the client's GitHub
-org is client work and everything else is your own, which is the rule `worksplit` already uses. Notes
-keep the split `loops` already makes between the advance notes, the hobby journal and the to-do list.
-Jira is matched on the project key. Anything no rule claims lands in the default org and stays visible
-there rather than being filed somewhere plausible.
+- a client
+- your own products
+- personal
+
+Change them in `config.toml`.
+
+A task's org is decided by rules. Its wording is never read for this.
+
+- GitHub: a repository in the client's GitHub org is client work, and everything else is your own. This is the rule `worksplit` already uses.
+- Notes: the split `loops` already makes is kept. The advance notes are client work, the hobby journal is your own products. The to-do list is personal.
+- Jira: matched on the project key.
+
+Anything no rule claims lands in the default org. It stays visible there.
 
 ```bash
-ecp orgs                              # what is open in each
+ecp orgs                         # what is open in each
 ecp tasks --org example-client   # one organisation
 ecp new "A client fix" --org example-client
 ```
 
-The selected org sticks between sessions and is in the URL, so `?org=example-client` is
-bookmarkable.
+The selected org sticks between sessions. It is also in the URL, so `?org=example-client` is bookmarkable.
 
 ## Where the task list comes from
 
-`ecp sync` pulls every enabled source and reconciles what you owe. The app does the same on a timer,
-and there is a Sync now button. It ships with no sample data: the first list you see is your own.
+`ecp sync` pulls every enabled source and reconciles what you owe. The app does the same on a timer, and it has a Sync now button. There is no sample data, so the first list you see is your own.
 
 | Source | Reaches it how | Gives you |
 |---|---|---|
@@ -95,37 +171,17 @@ and there is a Sync now button. It ships with no sample data: the first list you
 | `jira` | REST, with `ATLASSIAN_SITE`, `ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN` in the environment | issues assigned to you and not done |
 | Slack | no headless source | an agent session that has Slack tools pushes what it finds through the `task_push` tool |
 
-`ecp sources` says which of them this machine can actually reach, and why not when it cannot.
-A source that is unreachable never causes tasks to disappear.
+`ecp sources` says which of them this machine can reach, and why not when it cannot. A source that is unreachable never causes tasks to disappear.
 
-**The one rule worth knowing.** A task that stops appearing in its source is marked *gone quiet*,
-never *done*. Only three things close a task: you close it, the source closes it (a merged PR, a
-resolved ticket), or the report it belongs to is verified. Nothing here concludes that a commitment
-was met.
+**The one rule worth knowing.** A task that stops appearing in its source is marked *gone quiet*, never *done*. Only three things close a task:
 
-## What you are learning
+- you close it
+- the source closes it, for example a merged PR or a resolved ticket
+- the report it belongs to is verified
 
-The Learning tab tracks courses you are working through, and it stores none of it. A course already
-has a folder with the work in it, so point the ECP at that folder and it reads what is there.
+Nothing here concludes that a commitment was met.
 
-```toml
-[[learning.courses]]
-path = "~/work/cs146s-modern-software-dev"
-render = "bin/cs146s render"     # optional, run after a tick so the repo's own files stay in step
-note = "~/Documents/Obsidian Vault/Learning/CS146S - The Modern Software Developer.md"
-org = "personal"                 # a label only: the org switcher does not filter this tab
-```
-
-The folder needs `data/syllabus.json` and `data/progress.json`; `data/plan.json` is optional and
-adds the goal and hours per week. Ticking an item writes to that folder's progress file and runs
-`render`, so the repo, the tab and any note generated from them agree. Nothing is discovered by
-scanning the disk: the app reads and writes only inside folders you listed here.
-
-```bash
-ecp learning                                   # every course, week by week
-ecp learning-tick cs146s-modern-software-dev 1 slides
-ecp learning-tick cs146s-modern-software-dev 1 slides --undo
-```
+![Real output of ecp orgs, ecp tasks, ecp board and ecp inbox against the demo store](docs/screenshots/cli.png)
 
 ## First five minutes
 
@@ -139,6 +195,8 @@ ecp context WORK-1 --profile review          # what an agent would receive
 ecp show WORK-1 --json
 ```
 
+`ecp --help` lists every command. Every read takes `--json`.
+
 ## Give it to Claude Code or Codex
 
 The MCP server exposes the same memory as tools, so any agent session can say "continue WORK-1".
@@ -147,7 +205,19 @@ The MCP server exposes the same memory as tools, so any agent session can say "c
 claude mcp add ecp -- uv run --directory ~/work/engineering-control-plane ecp-mcp
 ```
 
-Tools: `work_search`, `work_get`, `work_get_context`, `work_add_source`, `work_add_requirement`, `work_add_decision`, `work_add_question`, `work_report`.
+| Tool | What it does |
+|---|---|
+| `work_search` | search WORK items |
+| `work_get` | everything on one WORK item |
+| `work_get_context` | the context package for a profile |
+| `work_create` | create a WORK item |
+| `work_add_source` | attach a source |
+| `work_add_requirement` | add a requirement |
+| `work_add_decision` | add a decision |
+| `work_add_question` | add an open question |
+| `task_push` | push a task from a system the ECP cannot reach itself |
+| `tasks_list` | what you still owe, oldest first |
+| `work_report` | file the report |
 
 ## The report
 
@@ -161,7 +231,33 @@ Every agent run ends in one report with the same parts, in this order.
 6. What I did not do, and what I assumed.
 7. Independent check, when verification is on: a model from the other vendor says where it agrees and where it disputes.
 
-Then the messages it proposes to send, each marked post or paste, and any questions it needs you to answer.
+After those come the messages it proposes to send, each marked post or paste. It can also carry questions it needs you to answer.
+
+![A report in the Inbox, with its seven parts and two proposed messages waiting for approval](docs/screenshots/inbox-report.png)
+
+Filing a report creates one pending approval per proposed message and sends nothing. A Slack message is always handed back as paste-ready text for you to post yourself.
+
+## What you are learning
+
+The Learning tab tracks courses you are working through, and it stores none of it. A course already has a folder with the work in it, so point the ECP at that folder and it reads what is there.
+
+```toml
+[[learning.courses]]
+path = "~/work/cs146s-modern-software-dev"
+render = "bin/cs146s render"     # optional, run after a tick so the repo's own files stay in step
+note = "~/Documents/Obsidian Vault/Learning/CS146S - The Modern Software Developer.md"
+org = "personal"                 # a label only: the org switcher does not filter this tab
+```
+
+The folder needs `data/syllabus.json` and `data/progress.json`. `data/plan.json` is optional, and it adds the goal and the hours per week.
+
+Ticking an item writes to that folder's progress file and runs `render`. The repo and the tab then agree, and so does any note generated from them. Nothing is discovered by scanning the disk. The app reads and writes only inside folders you listed here.
+
+```bash
+ecp learning                                   # every course, week by week
+ecp learning-tick cs146s-modern-software-dev 1 slides
+ecp learning-tick cs146s-modern-software-dev 1 slides --undo
+```
 
 ## Layout
 
@@ -184,4 +280,4 @@ docs/adr            decisions that took a conversation
 
 ## Decisions
 
-See `docs/adr/`. Start with ADR-001 (boundaries), ADR-002 (WORK versus Tasks) and ADR-003 (agent execution and the approval boundary).
+See `docs/adr/`. Start with ADR-001 (boundaries) and ADR-002 (WORK versus Tasks). ADR-003 covers agent execution and the approval boundary.
